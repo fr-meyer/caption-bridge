@@ -55,8 +55,11 @@ def test_refresh_emits_catalogue_not_playback_reset_snapshot(tmp_path, monkeypat
                        JOURNAL_DIR=str(tmp_path / "journal"),
                        RELIABILITY_DIR=str(tmp_path / "reliability"))
     manager = SessionManager(config)
+    manager.session.translation_model = "codestral-latest"  # restored, missing from account
+    cache = ModelCatalogue(timeout=10)
+    monkeypatch.setattr("app.translation_models.catalogue", cache)
     monkeypatch.setattr(ws, "manager", manager)
-    monkeypatch.setattr(ws, "catalogue", ModelCatalogue(timeout=10))
+    monkeypatch.setattr(ws, "catalogue", cache)
     monkeypatch.setattr(ws, "catalogue_loader", account)
     monkeypatch.setattr(ws, "refresh_public_lifecycle", public)
     monkeypatch.setattr(ws, "_active_connection", None)
@@ -65,9 +68,15 @@ def test_refresh_emits_catalogue_not_playback_reset_snapshot(tmp_path, monkeypat
     with TestClient(app) as client:
         with client.websocket_connect("/ws") as socket:
             socket.receive_json(mode="binary")
-            socket.receive_json(mode="binary")
+            snapshot = socket.receive_json(mode="binary")
             socket.send_json({"type": "refresh_translation_models"})
             result = socket.receive_json(mode="binary")
+            for event in (snapshot, result):
+                choices = {row["id"]: row for row in event["available_translation_models"]}
+                assert choices["codestral-latest"]["reason"] == "lifecycle_deprecated"
+                assert not choices["codestral-latest"]["enabled"]
+            assert choices["mistral-large-latest"]["enabled"]
+            assert manager.session.translation_model == "codestral-latest"
             assert result["type"] == "translation_catalogue"
             assert result["translation_catalogue"]["fresh"]
             assert result["translation_catalogue"]["public_verified_at"] is not None

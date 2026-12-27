@@ -253,7 +253,7 @@ def test_unknown_alias_or_family_never_enabled(model):
 
 
 @pytest.mark.parametrize("model", ["mistral-large-4", "mistral-small-2603", GLM,
-                                   "zai-glm-5-3-flash", "codestral-2508",
+                                   "zai-glm-5-3-flash",
                                    "ministral-3b-2512", "ministral-8b-2512",
                                    "ministral-14b-2512", "voxtral-small-2507"])
 def test_existing_ga_paths_remain_available_without_privacy_approval_claim(model):

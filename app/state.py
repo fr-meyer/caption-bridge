@@ -713,7 +713,9 @@ class SessionManager:
             "translation_model_changes": [
                 change.model_dump(mode="json") for change in s.translation_model_changes
             ],
-            "available_translation_models": available_translation_models(self.config),
+            "available_translation_models": available_translation_models(
+                self.config, selected_model=s.translation_model
+            ),
             "translation_catalogue": catalogue.snapshot(),
             "glossary": s.glossary.model_dump(mode="json") if s.glossary else None,
             "caption_profile": s.caption_profile.model_dump(mode="json") if s.caption_profile else None,

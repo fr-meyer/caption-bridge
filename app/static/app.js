@@ -1496,7 +1496,14 @@
 
     function renderModelSelectors() {
         var experimental = true;
+        var selected = appState.availableTranslationModels.find(function (model) {
+            return model.id === appState.translationModel;
+        });
         var note = "Model metadata must be current. Source tests do not qualify live latency or quality.";
+        if (selected && (selected.reason === "lifecycle_deprecated" || selected.reason === "lifecycle_retired")) {
+            var status = selected.reason === "lifecycle_retired" ? "retired" : "deprecated";
+            note = "This model is " + status + ". Choose an available model to translate future captions. Your selection has not changed.";
+        }
         if (/^(zai-|deepseek-)/.test(appState.translationModel)) {
             note += " Experimental caption qualification: may miss or delay captions; no automatic fallback.";
         }
@@ -1507,9 +1514,6 @@
         els.idleModelHelp.classList.toggle("hidden", !experimental);
         els.drawerModelHelp.textContent = "Changes apply to future captions. Requests already underway keep their model." +
             (experimental ? " " + note : "");
-        var selected = appState.availableTranslationModels.find(function (model) {
-            return model.id === appState.translationModel;
-        });
         els.translationModelStatus.textContent = "Translation: " +
             (selected ? selected.label : appState.translationModel) +
             (selected && selected.enabled === false ? " (unavailable: " + (selected.reason || "unverified") + ")" : "");

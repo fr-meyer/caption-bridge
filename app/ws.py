@@ -418,7 +418,9 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
             if _owns_connection(connection):
                 _enqueue_outbound(outbound_queue, {
                     "type": "translation_catalogue",
-                    "available_translation_models": available_translation_models(manager.config),
+                    "available_translation_models": available_translation_models(
+                        manager.config, selected_model=manager.session.translation_model
+                    ),
                     "translation_catalogue": catalogue.snapshot(),
                 }, obs)
 

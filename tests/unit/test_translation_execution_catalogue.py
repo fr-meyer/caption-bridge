@@ -28,6 +28,9 @@ from app.translation_catalogue import ModelCatalogue
     ("", "refusal", "provider_refusal"),
 ])
 def test_bounded_errors_and_return_to_medium(tmp_path, monkeypatch, model, limit, text, finish, reason):
+    if model == "codestral-latest":
+        # Preserve the old synthetic error matrix under a historical active policy.
+        monkeypatch.setitem(translation_models.LIFECYCLE, model, {"status": "active"})
     cache = ModelCatalogue()
     cache.verified_at = time.monotonic()
     cache.public_verified_at = time.time()
