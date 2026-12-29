@@ -279,3 +279,92 @@ def test_page_header_route_and_identity_share_one_budget(monkeypatch):
     monkeypatch.setattr(Meter, "LIMIT", used - 1)
     with pytest.raises(ValueError, match="work budget exceeded"):
         verify_current_card(URL, html, EXPECTED)
+
+
+def structured_records(status="ga"):
+    """Synthetic current layout with content, unrelated navigation and related models."""
+    records = flight_records()
+    path = "/models/mistral-large-4-0"
+    model = {
+        "slug": "mistral-large-4-0", "href": path, "name": "Large",
+        "modelIds": ["mistral-large-4", "mistral-large-4-0", "mistral-large-latest"],
+        "aliases": ["mistral-large-4-0", "mistral-large"],
+        "status": status, "_status": "published", "isUnsupported": False,
+        "deprecatedAt": None, "retiredAt": None, "replacedBy": None,
+    }
+    header = ["$", "$L26", None, {
+        "model": model, "title": "Large", "endpoint": "documentation",
+        "breadcrumb": [{"href": "/models", "label": "Models"}, {"href": path, "label": "Large"}],
+    }]
+    records["e"] = ["$", "$L23", None, {
+        "sidebar": {"path": path, "items": [copy.deepcopy(header)]},
+        "children": ["$L24", "$L25"],
+    }]
+    records["24"] = ["$", "div", None, {
+        "className": "flex flex-col gap-6 w-full",
+        "children": [header, ["$", "$L44", None, {"model": "$24:props:children:0:props:model"}]],
+    }]
+    records["25"] = ["$", "div", None, {"relatedModels": [copy.deepcopy(model)]}]
+    return records, header[3], model
+
+
+@pytest.mark.parametrize("status,result", [
+    ("ga", "active"), ("publicPreview", "preview"), ("labs", "labs"),
+    ("deprecated", "deprecated"), ("retired", "retired"),
+])
+def test_structured_card_uses_current_model_ids_and_lifecycle(status, result):
+    records, _, model = structured_records(status)
+    assert verify_current_card(URL, encode(records), EXPECTED) == result
+    # Display aliases are not a substitute for the current modelIds declaration.
+    with pytest.raises(ValueError):
+        verify_current_card(URL, encode(records), {"mistral-large"})
+    model["aliases"] = []
+    assert verify_current_card(URL, encode(records), EXPECTED) == result
+
+
+@pytest.mark.parametrize("change", [
+    {"slug": "replacement"}, {"href": "/models/replacement"}, {"name": "replacement"},
+    {"status": "unknown"}, {"status": None}, {"_status": "draft"}, {"isUnsupported": True},
+    {"deprecatedAt": "2026-11-30"}, {"retiredAt": "2026-12-31"}, {"replacedBy": "next"},
+    {"modelIds": ["mistral-large-4"], "aliases": ["mistral-large-latest"]},
+    {"modelIds": ["mistral-large-4", "mistral-large-latest", "mistral-large-4"]},
+])
+def test_structured_card_cannot_renew_conflicting_metadata(change):
+    records, _, model = structured_records()
+    model.update(change)
+    with pytest.raises(ValueError):
+        verify_current_card(URL, encode(records), EXPECTED)
+
+
+@pytest.mark.parametrize("mutation", [
+    "sidebar", "layout", "endpoint", "breadcrumb", "hidden", "misplaced",
+    "duplicate", "legacy", "history", "cycle", "work",
+])
+def test_structured_card_requires_one_route_bound_header(mutation):
+    records, header, model = structured_records()
+    root = records["e"][3]
+    content = records["24"][3]
+    if mutation == "sidebar":
+        root["sidebar"]["path"] = "/models/replacement"
+    elif mutation == "layout":
+        content["className"] = "unknown"
+    elif mutation == "endpoint":
+        header["endpoint"] = "navigation"
+    elif mutation == "breadcrumb":
+        header["breadcrumb"][-1]["href"] = "/models/replacement"
+    elif mutation == "hidden":
+        content["children"].pop(0)
+    elif mutation == "misplaced":
+        content["children"].reverse()
+    elif mutation == "duplicate":
+        root["children"].append("$L24")
+    elif mutation == "legacy":
+        content["children"].append(current_header(flight_records()))
+    elif mutation == "history":
+        records["25"][3]["children"] = content["children"].pop(0)
+    elif mutation == "cycle":
+        content["children"].append("$L24")
+    elif mutation == "work":
+        model["modelIds"].extend(str(i) for i in range(4096))
+    with pytest.raises(ValueError):
+        verify_current_card(URL, encode(records), EXPECTED)

@@ -2,6 +2,30 @@
 
 Source implementation completed in the exclusive E worktree. Not a deployment or live qualification claim. No authenticated account request, inference, capture, device operation or provider spend occurred. Only unauthenticated official public model cards were read.
 
+## December 29, 2026 update
+
+[Mistral's model table](https://docs.mistral.ai/models) lists November 30
+deprecation and December 31 retirement for both Codestral IDs. Both are
+disabled immediately. Their saved identities and historical output budgets
+remain available. A saved selection stays visible until the operator chooses
+another model. Refresh skips the old card without guessing a cutoff hour or
+automatically changing families.
+
+The nine remaining public cards changed layout. All nine returned HTTP 200
+but failed the previous header check. The new parser reads the structured
+model in the first content row of the canonical documentation page. Its
+slug, link, title, breadcrumb and publication state must agree. The expected
+API IDs must appear together in that model's `modelIds` list. Display
+aliases, sidebar items and related models cannot supply missing IDs. An
+ambiguous header or a GA status conflicting with withdrawal metadata blocks
+refresh. The previous layout and shared work limit remain supported.
+
+A public documentation refresh verified all nine cards and 18 registered
+IDs under the existing deadlines. This covers only lifecycle evidence.
+Account capability, alias resolution, terms and live performance still need
+independent verification. New IDs such as [GLM 5.4](https://docs.mistral.ai/models/zai-glm-5-4)
+stay disabled pending an execution policy review.
+
 ## 2026-11-24 source refresh
 
 The completed [provider evidence refresh](provider-evidence-20261124.md) supplies
@@ -24,7 +48,7 @@ Verified official cards (https://docs.mistral.ai/models/):
 | zai-glm-5-3 | zai-glm-5-3, zai-glm-5, zai-glm-latest | GA | 4096/default or high |
 | zai-glm-5-3-flash | zai-glm-5-3-flash | GA | 4096/default |
 | deepseek-v4-flash-1017 | deepseek-v4-1-flash-1017 | Public Preview | 4096/default |
-| codestral-25-08 | codestral-2508, codestral-latest | GA | 200/default |
+| [Model table](https://docs.mistral.ai/models) | codestral-2508, codestral-latest | Deprecated | unavailable |
 | ministral-3-3b-25-12 | ministral-3b-2512, ministral-3b-latest | GA | 200/default |
 | ministral-3-8b-25-12 | ministral-8b-2512, ministral-8b-latest | GA | 200/default |
 | ministral-3-14b-25-12 | ministral-14b-2512, ministral-14b-latest | GA | 200/default |

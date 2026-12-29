@@ -132,6 +132,63 @@ def _nodes(value, records=None, ancestors=(), *, budget=None, depth=0):
                 yield from _nodes(child, records, ancestors, budget=budget, depth=depth + 1)
 
 
+def _verify_names(names, expected, budget):
+    if isinstance(names, list):
+        budget.spend(len(names))
+    if (not isinstance(names, list) or not names or
+            not all(isinstance(name, str) and name for name in names) or
+            len(names) != len(set(names)) or not expected <= set(names)):
+        raise ValueError("Current-card model identities or aliases changed")
+
+
+def _structured_card(tree, records, slug, card, expected, budget):
+    """December 2026 layout. Only the first content row owns the model.
+
+    The page also contains related models and display aliases. Only modelIds
+    in the direct documentation header attests the API IDs for this route.
+    """
+    path = "/models/" + slug
+    props = tree[3]
+    sidebar = props.get("sidebar")
+    children = props.get("children")
+    if not (isinstance(sidebar, dict) and sidebar.get("path") == path and
+            isinstance(children, list) and children and
+            isinstance(children[0], str) and children[0].startswith("$L")):
+        raise ValueError("Unbound current-card content")
+    content = records.get(children[0][2:])
+    if not (isinstance(content, list) and len(content) == 4 and
+            content[:2] == ["$", "div"] and isinstance(content[3], dict) and
+            {"flex", "flex-col", "gap-6", "w-full"} <=
+            budget.class_tokens(content[3].get("className", ""))):
+        raise ValueError("Unrecognized current-card content")
+    rows = content[3].get("children")
+    if not (isinstance(rows, list) and rows and rows[0] is card and
+            isinstance(card[1], str) and card[1].startswith("$L")):
+        raise ValueError("Unbound current-card model")
+    header = card[3]
+    model = header["model"]
+    title = header.get("title")
+    breadcrumb = header.get("breadcrumb")
+    if not (header.get("endpoint") == "documentation" and
+            isinstance(title, str) and title and title == model.get("name") and
+            isinstance(breadcrumb, list) and breadcrumb and
+            breadcrumb[-1] == {"href": path, "label": title} and
+            model.get("slug") == slug and model.get("href") == path and
+            model.get("_status") == "published"):
+        raise ValueError("Current-card model identity mismatch")
+    _verify_names(model.get("modelIds"), expected, budget)
+    raw_status = model.get("status")
+    if not isinstance(raw_status, str):
+        raise ValueError("Missing current-card lifecycle")
+    status = {"ga": "active", "publicPreview": "preview", "labs": "labs",
+              "deprecated": "deprecated", "retired": "retired"}.get(raw_status)
+    if status is None or (status == "active" and (
+            model.get("isUnsupported") is not False or
+            any(model.get(key) is not None for key in ("deprecatedAt", "retiredAt", "replacedBy")))):
+        raise ValueError("Missing or conflicting current-card lifecycle")
+    return status
+
+
 def verify_current_card(url, html, expected):
     """Decode JSON Flight framing, follow the canonical route's children outlet.
 
@@ -179,9 +236,15 @@ def verify_current_card(url, html, expected):
     if not isinstance(page, str) or not page.startswith("$L"):
         raise ValueError("Unbound current-card page")
     tree = records.get(page[2:])
-    headers = [node for node in _nodes(tree, records, budget=budget)
+    page_nodes = list(_nodes(tree, records, budget=budget))
+    headers = [node for node in page_nodes
                if {"rounded-md", "border", "relative", "flex-col", "gap-6", "p-5"}
                <= budget.class_tokens(node[3].get("className", ""))]
+    cards = [node for node in page_nodes if isinstance(node[3].get("model"), dict)]
+    if cards:
+        if len(cards) != 1 or headers or page_nodes[0] is not tree:
+            raise ValueError("Ambiguous current-card header")
+        return _structured_card(tree, records, slug, cards[0], expected, budget)
     if len(headers) != 1:
         raise ValueError("Missing or ambiguous current-card header")
     # In this supported provider schema the final direct header row contains
@@ -217,13 +280,7 @@ def verify_current_card(url, html, expected):
                 and node[3].get("children") in _STATUS]
     if len(titles) != 1 or len(declarations) != 1 or len(statuses) != 1:
         raise ValueError("Ambiguous current-card identity or lifecycle")
-    names = declarations[0]
-    if isinstance(names, list):
-        budget.spend(len(names))
-    if (not isinstance(names, list) or not names or
-            not all(isinstance(name, str) and name for name in names) or
-            len(names) != len(set(names)) or not expected <= set(names)):
-        raise ValueError("Current-card model identities or aliases changed")
+    _verify_names(declarations[0], expected, budget)
     return _STATUS[statuses[0]]
 
 
