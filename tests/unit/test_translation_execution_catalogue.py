@@ -27,14 +27,17 @@ from app.translation_catalogue import ModelCatalogue
     ("", "reasoning_only", "provider_reasoning_only"),
     ("", "refusal", "provider_refusal"),
 ])
-def test_bounded_errors_and_return_to_medium(tmp_path, monkeypatch, model, limit, text, finish, reason):
+def test_bounded_errors_and_return_to_medium(
+    tmp_path, monkeypatch, model, limit, text, finish, reason, synthetic_alias_targets,
+):
     if model == "codestral-latest":
         # Preserve the old synthetic error matrix under a historical active policy.
         monkeypatch.setitem(translation_models.LIFECYCLE, model, {"status": "active"})
     cache = ModelCatalogue()
     cache.verified_at = time.monotonic()
     cache.public_verified_at = time.time()
-    cache.entries = [dict(id=key, label=key, enabled=True, efforts=["default"])
+    cache.entries = [dict(id=key, label=key, enabled=True, efforts=["default"],
+                          catalogue_target=synthetic_alias_targets.get(key))
                      for key in {model, "mistral-medium-latest"}]
     monkeypatch.setattr(translation_models, "catalogue", cache)
     class Provider:

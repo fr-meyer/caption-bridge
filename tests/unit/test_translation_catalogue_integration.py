@@ -140,3 +140,15 @@ def test_metadata_redirect_retry_and_byte_ceiling(monkeypatch, status, body):
     with pytest.raises((ValueError, httpx.HTTPStatusError)):
         asyncio.run(MistralTranslationProvider(api_key="synthetic").list_models())
     assert len(requests) == 1
+
+
+@pytest.mark.parametrize("retired", ["glm-5-2", "zai-glm-5-2"])
+def test_saved_glm_52_names_remain_visible_as_retired(retired):
+    config = AppConfig(_env_file=None, MISTRAL_TRANSLATE_MODEL=retired)
+    choices = translation_models.available_translation_models(config)
+    row, = [model for model in choices if model["id"] == retired]
+    assert row["enabled"] is False
+    assert row["reason"] == "lifecycle_retired"
+    assert translation_models.LIFECYCLE[retired]["refresh_public"] is False
+    with pytest.raises(ValueError):
+        translation_models.validate_translation_model(retired, config)

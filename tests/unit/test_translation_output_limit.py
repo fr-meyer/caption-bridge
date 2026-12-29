@@ -112,3 +112,58 @@ def test_truncated_quality_repair_cannot_replace_original_caption(tmp_path: Path
         assert segment.translation_finish_reason == "length"
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("original_build,repair_build,finish,keep_repair", [
+    ("mistral-large-4-0", "mistral-large-4", "length", False),
+    ("mistral-large-latest", "mistral-large-4-0", "length", False),
+    ("mistral-large-4-0", "mistral-large-latest", "stop", False),
+    ("mistral-large-latest", "mistral-large-4-0", "stop", True),
+    ("mistral-large-4-0", "mistral-large-4", "stop", True),
+    ("mistral-large-4-0", None, "stop", True),
+])
+def test_model_evidence_follows_retained_caption_after_repair(
+    tmp_path, original_build, repair_build, finish, keep_repair,
+):
+    original = "Caption: Further validation is needed."
+    repair = "Further validation is needed." if keep_repair or finish == "length" else original
+    fixed = "mistral-large-4-0"
+
+    class Provider:
+        name = "synthetic"
+        calls = 0
+
+        async def translate(self, **request):
+            self.calls += 1
+            if self.calls == 1:
+                return TranslationResponse(text=original, resolved_model=original_build,
+                                           finish_reason="stop", completion_tokens=10)
+            if repair_build is None:
+                return repair
+            return TranslationResponse(text=repair, resolved_model=repair_build,
+                                       finish_reason=finish, completion_tokens=5)
+
+    async def scenario():
+        config = config_at(tmp_path, "mistral-large-latest")
+        config.translation_repair_max_attempts = 1
+        manager = SessionManager(config)
+        manager.set_journal(SessionJournal(manager.session.id, config))
+        provider = Provider()
+        dispatcher = TranslationDispatcher(manager, config, provider)
+        manager.set_dispatcher(dispatcher)
+        manager.session.status = "listening"
+        manager.finalize_segment("추가 검증이 필요합니다.")
+        await dispatcher.drain()
+        segment, = manager.session.segments
+        assert provider.calls == 2
+        assert segment.translated_text == (repair if keep_repair else original)
+        returned = repair_build if keep_repair else original_build
+        expected = fixed if returned == fixed else None
+        assert segment.translation_model_resolved == expected
+        assert segment.translation_completion_tokens == (15 if repair_build else 10)
+        recovered = run_recovery(config)
+        assert recovered.notice is not None
+        path = Path(recovered.notice.export_path) / "transcript.json"
+        assert json.loads(path.read_bytes())["segments"][0]["translation_model_resolved"] == expected
+
+    asyncio.run(scenario())

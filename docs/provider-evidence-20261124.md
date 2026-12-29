@@ -1,5 +1,8 @@
 # Provider evidence and disposition, 24 November 2026
 
+> See the [29 December update](provider-evidence-20261229.md) for alias
+> identity, Realtime 3.1, quota scope and the limits of the price estimates below.
+
 Completed public research for #90 criterion 6 and #96, not an account audit or
 live qualification. Only unauthenticated first-party public pages were retrieved.
 No account login, credentials, inference, audio, billing change or default change.

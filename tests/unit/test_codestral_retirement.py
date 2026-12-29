@@ -17,7 +17,7 @@ from app.translate import TranslationDispatcher
 from app.translation_catalogue import reconcile
 
 CODESTRAL = ("codestral-2508", "codestral-latest")
-LARGE = ("mistral-large-4", "mistral-large-latest")
+LARGE = ("mistral-large-4-0", "mistral-large-latest")
 CARD = Path(__file__).parents[1] / "fixtures/model-lifecycle/large-current-flight.html"
 
 
