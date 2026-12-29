@@ -19,7 +19,7 @@ from app.journal import SessionJournal, discard_recovery, retry_recovery
 from app.languages import is_valid_target_language
 from app.model_lifecycle import refresh_public_lifecycle
 from app.profiles import resolve_profile
-from app.state import RecoveryNotice, SessionManager
+from app.state import SessionManager
 from app.translation_models import (
     EXECUTION_POLICIES,
     LIFECYCLE,
@@ -555,10 +555,8 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                     await _handle_finish_input(outbound_queue, obs)
                 elif msg_type == "export":
                     _handle_export()
-                elif msg_type == "retry_recovery":
-                    await _handle_retry_recovery()
-                elif msg_type == "discard_recovery":
-                    await _handle_discard_recovery()
+                elif msg_type in {"retry_recovery", "discard_recovery"}:
+                    await _handle_recovery(msg)
                 elif msg_type == "tts_audio_enabled":
                     await _handle_tts_audio_enabled()
                 elif msg_type == "tts_mute":
@@ -771,7 +769,8 @@ async def _handle_tts_replay(
 
     dispatcher = manager._tts_dispatcher
     if (
-        dispatcher is None
+        not manager.config.tts_enabled
+        or dispatcher is None
         or dispatcher._muted
         or manager.session.status not in {"listening", "reconnecting", "session_ended"}
     ):
@@ -1029,43 +1028,28 @@ async def _handle_new_session(
         await poller.evaluate_now()
 
 
-async def _handle_retry_recovery() -> None:
+async def _handle_recovery(msg: dict) -> None:
     assert manager is not None
-    if manager.recovery_state is None:
-        logger.warning("retry_recovery: no recovery state")
-        return
-    if manager.recovery_notice is None or manager.recovery_notice.status != "failed":
-        logger.warning("retry_recovery: recovery notice is not in failed state")
+    state = manager.recovery_state
+    notice = manager.recovery_notice
+    if (state is None or notice is None or notice.status != "failed"
+            or msg.get("action_id") != state.action_id):
+        # An old page or a repeated click must never act on the next journal.
         return
 
-    export_path, error = retry_recovery(manager.recovery_state, settings)
-    if export_path is not None:
-        manager.recovery_notice = RecoveryNotice(
-            recovered_session_id=manager.recovery_state.recovered_session_id,
-            status="success",
-            export_path=export_path,
-            created_at=manager.recovery_state.created_at,
-        )
-        manager.recovery_state = None
+    if msg["type"] == "discard_recovery":
+        export_path = None
+        error = discard_recovery(state, settings)
+    elif msg["type"] == "retry_recovery":
+        export_path, error = retry_recovery(state, settings)
     else:
-        manager.recovery_state.last_error = error  # type: ignore[assignment]
-        if manager.recovery_notice is not None:
-            manager.recovery_notice.error = error
-
-    if poller is not None:
-        await poller.evaluate_now()
-    manager._emit("session_snapshot", manager.get_snapshot())
-
-
-async def _handle_discard_recovery() -> None:
-    assert manager is not None
-    if manager.recovery_state is None:
-        logger.warning("discard_recovery: no recovery state")
         return
 
-    discard_recovery(manager.recovery_state, settings)
-    manager.recovery_state = None
-    manager.recovery_notice = None
+    if error is None:
+        manager.resolve_recovery(export_path)
+    else:
+        state.action_failed(error)
+        notice.error = error
 
     if poller is not None:
         await poller.evaluate_now()

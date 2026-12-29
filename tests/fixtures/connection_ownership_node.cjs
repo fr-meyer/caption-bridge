@@ -32,7 +32,9 @@ function slice(start, end) {
     assert(a >= 0 && b > a, 'production function boundaries');
     return source.slice(a, b);
 }
-const functions = slice('    function connectWebSocket()', '    // ===== 3.3 Message Handlers =====') +
+const functions = slice('    const TTS_SUPPORTED_LANGUAGES =', '    let audioContext =') +
+    slice('    function readbackLanguages(codes)', '    function canUseSpeech()') +
+    slice('    function connectWebSocket()', '    // ===== 3.3 Message Handlers =====') +
     slice('    function handleSnapshot(msg)', '    function handleReadiness(msg)') +
     slice('    function renderHeader()', '    function renderAsrNotice()');
 function model() {
@@ -84,7 +86,8 @@ function model() {
 function run(context, code) { return evaluate(code, context); }
 function admitted(context, id='conn-000001') {
     run(context, `sockets.at(-1).message({type:'connection_lifecycle',connection_id:'${id}',state:'admitted',reason:'owner_admitted'});`);
-    run(context, `sockets.at(-1).message({type:'session_snapshot',status:'idle_ready',segments:[],connection_lifecycle:{connection_id:'${id}',state:'admitted',reason:'owner_admitted'}});`);
+    run(context, `sockets.at(-1).message({type:'session_snapshot',status:'idle_ready',segments:[],
+        tts_supported_languages:['en','fr'],connection_lifecycle:{connection_id:'${id}',state:'admitted',reason:'owner_admitted'}});`);
 }
 stage('cases_started');
 let tests = 0;
@@ -131,7 +134,10 @@ for (const close of [{code:1000, reason:'replaced'}, {code:4409, reason:'owner_a
     assert.equal(run(c,'appState.connectionState'),'connected');
     assert.equal(run(c,'appState.connectionLifecycle.connection_id'),'conn-000002');
     assert.equal(run(c,"sockets.flatMap(s=>s.commands).filter(x=>x.type==='start').length"),0);
-    assert.equal(run(c,'appState.ttsAudioUnlocked'),true, 'ordinary reconnect retains document gesture');tests++;
+    assert.equal(run(c,'appState.ttsAudioUnlocked'),true, 'ordinary reconnect retains document gesture');
+    run(c,"sockets[1].message({type:'session_snapshot',status:'idle_ready',segments:[],tts_supported_languages:[]});");
+    assert.equal(run(c,"sockets[1].commands.filter(x=>x.type==='tts_audio_enabled').length"),1,
+        'unavailable speech cannot restore another unlock');tests++;
 }
 {
     stage('case_' + (tests + 1));

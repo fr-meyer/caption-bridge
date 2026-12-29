@@ -14,6 +14,7 @@ function slice(start, end) {
 const production = slice('    // ===== 3.1 Application State =====', '    // ===== DOM refs =====') +
     slice('    function connectWebSocket()', '    function handleReadiness(msg)') +
     slice('    function handleTtsQueue(msg)', '    function handleProviderCapacityWarning(msg)') +
+    slice('    function hasReplayTranslation(entry)', '    function renderReplayButtons()') +
     slice('    function clearTtsPlaybackState(reset)', '    function applyLocalTtsMuteEffects()');
 const enableStart = appSource.indexOf('        els.enableAudioBtn.addEventListener("click", function () {');
 const enableEnd = appSource.indexOf('        els.catchUpBtn.addEventListener', enableStart);
@@ -108,7 +109,7 @@ function lifecycle(id) {
 function admitted(c, id, epoch = 0) {
     emit(c, {type: 'connection_lifecycle', ...lifecycle(id)});
     emit(c, {type: 'session_snapshot', status: 'listening', segments: [],
-        tts_epoch: epoch, connection_lifecycle: lifecycle(id)});
+        tts_supported_languages: ['en', 'fr'], tts_epoch: epoch, connection_lifecycle: lifecycle(id)});
 }
 function clip(c, id, epoch, last = true) {
     emit(c, {type: 'tts_speaking', seq: 1, clip_id: id, tts_epoch: epoch});
@@ -167,6 +168,11 @@ function check(name) { totals.checks.push(name); }
         assert.equal(value(c, 'appState.connectionState'), 'connected', 'current admitted metadata preserved');
         assert.equal(value(c, 'appState.connectionLifecycle.connection_id'), 'conn-000001');
         assert.equal(count(c, 'tts_audio_enabled'), 0, 'initial admission cannot invent activation');
+        emit(c, {type: 'session_snapshot', status: 'listening', segments: [], tts_epoch: 0,
+            tts_supported_languages: [], connection_lifecycle: lifecycle(1)});
+        run(c, 'els.enableAudioBtn.click();'); await flush(c);
+        assert.equal(value(c, 'resumeCalls'), 0, 'disabled readback never resumes a context');
+        assert.equal(count(c, 'tts_audio_enabled'), 0, 'disabled readback never emits activation');
         clean(c); collect(c); check('snapshot_uses_valid_current_socket_admission_without_inventing_activation');
     }
     {

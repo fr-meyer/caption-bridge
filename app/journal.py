@@ -119,6 +119,7 @@ class SessionJournal:
 class RecoveryResult:
     notice: RecoveryNotice | None
     recovery_state: RecoveryState | None
+    remaining_failures: tuple[tuple[RecoveryNotice, RecoveryState], ...] = ()
 
 
 def run_recovery(config: AppConfig) -> RecoveryResult:
@@ -128,7 +129,8 @@ def run_recovery(config: AppConfig) -> RecoveryResult:
         return RecoveryResult(notice=None, recovery_state=None)
 
     terminal_types = {"session_exported", "session_discarded"}
-    candidates: list[tuple[RecoveryNotice, RecoveryState | None]] = []
+    failures: list[tuple[RecoveryNotice, RecoveryState]] = []
+    successes: list[RecoveryNotice] = []
 
     for journal_file in journal_dir.glob("*.jsonl"):
         try:
@@ -287,39 +289,24 @@ def run_recovery(config: AppConfig) -> RecoveryResult:
             default=datetime.fromtimestamp(journal_file.stat().st_mtime, tz=timezone.utc),
         )
 
-        try:
-            export_path = export_session(session, config, recovery=True)
-        except Exception as exc:
-            logger.exception("Recovery export failed for session %s", session_id)
+        state = RecoveryState(
+            recovered_session_id=session_id,
+            session_payload=session,
+            journal_path=str(journal_file),
+            last_error="",
+            created_at=latest_ts,
+        )
+        export_path, error = retry_recovery(state, config)
+        if error is not None:
+            state.last_error = error
             notice = RecoveryNotice(
                 recovered_session_id=session_id,
                 status="failed",
-                error=str(exc),
+                error=error,
                 created_at=latest_ts,
             )
-            state = RecoveryState(
-                recovered_session_id=session_id,
-                session_payload=session,
-                journal_path=str(journal_file),
-                last_error=str(exc),
-                created_at=latest_ts,
-            )
-            candidates.append((notice, state))
+            failures.append((notice, state))
             continue
-
-        journal = SessionJournal(session_id=session_id, config=config)
-        journal.record_session_exported(export_path)
-
-        archive_dir = journal_dir / "_archived"
-        try:
-            archive_dir.mkdir(parents=True, exist_ok=True)
-            journal_file.rename(archive_dir / journal_file.name)
-        except Exception:
-            logger.warning(
-                "Failed to archive journal %s — session_exported record "
-                "prevents re-recovery",
-                journal_file,
-            )
 
         notice = RecoveryNotice(
             recovered_session_id=session_id,
@@ -327,65 +314,71 @@ def run_recovery(config: AppConfig) -> RecoveryResult:
             export_path=export_path,
             created_at=latest_ts,
         )
-        candidates.append((notice, None))
+        successes.append(notice)
 
-    if not candidates:
-        return RecoveryResult(notice=None, recovery_state=None)
+    # Start remains blocked until every failed export has been resolved. Keep
+    # the original payloads for explicit retries without rescanning journals.
+    if failures:
+        failures.sort(key=lambda pair: pair[0].created_at, reverse=True)
+        notice, state = failures[0]
+        return RecoveryResult(notice, state, remaining_failures=tuple(failures[1:]))
+    latest = max(successes, key=lambda item: item.created_at, default=None)
+    return RecoveryResult(notice=latest, recovery_state=None)
 
-    candidates.sort(key=lambda c: c[0].created_at, reverse=True)
-    best_notice, best_state = candidates[0]
-    return RecoveryResult(notice=best_notice, recovery_state=best_state)
+
+def _record_recovery(
+    state: RecoveryState, config: AppConfig, export_path: str | None,
+) -> str | None:
+    """Archive only after the journal contains the requested terminal marker."""
+    try:
+        journal = SessionJournal(session_id=state.recovered_session_id, config=config)
+        if export_path is None:
+            journal.record_session_discarded()
+        else:
+            journal.record_session_exported(export_path)
+    except Exception:
+        if export_path is None:
+            return "Could not record the discard in the recovery journal."
+        return "Transcript saved. Retry to finish updating the recovery journal."
+
+    journal_file = Path(state.journal_path)
+    archive_dir = journal_file.parent / "_archived"
+    try:
+        archive_dir.mkdir(parents=True, exist_ok=True)
+        journal_file.rename(archive_dir / journal_file.name)
+    except Exception:
+        # The terminal marker already prevents another startup export.
+        logger.warning("Failed to archive the completed recovery journal")
+    return None
+
+
+def _complete_export(path: str) -> bool:
+    root = Path(path)
+    return not root.is_symlink() and all(
+        not file.is_symlink() and file.is_file()
+        for file in (root / "transcript.txt", root / "transcript.json")
+    )
 
 
 def retry_recovery(
     recovery_state: RecoveryState, config: AppConfig
 ) -> tuple[str, None] | tuple[None, str]:
-    """Re-attempt export of a failed recovery session.
-
-    Returns ``(export_path, None)`` on success or ``(None, error)`` on failure.
-    """
+    """Export once, or retry only the journal write for a known complete pair."""
     try:
-        export_path = export_session(
-            recovery_state.session_payload, config, recovery=True
-        )
+        path = recovery_state.completed_export_path
+        if path is None or not _complete_export(path):
+            recovery_state.completed_export_path = None
+            path = export_session(recovery_state.session_payload, config, recovery=True)
+            if not _complete_export(path):
+                return None, "Recovered transcript files are incomplete."
+            recovery_state.completed_export_path = path
     except Exception as exc:
         return None, str(exc)
 
-    journal = SessionJournal(
-        session_id=recovery_state.recovered_session_id, config=config
-    )
-    journal.record_session_exported(export_path)
-
-    journal_file = Path(recovery_state.journal_path)
-    journal_dir = journal_file.parent
-    archive_dir = journal_dir / "_archived"
-    try:
-        archive_dir.mkdir(parents=True, exist_ok=True)
-        journal_file.rename(archive_dir / journal_file.name)
-    except Exception:
-        logger.warning(
-            "Failed to archive journal %s after retry",
-            journal_file,
-        )
-
-    return export_path, None
+    error = _record_recovery(recovery_state, config, path)
+    return (None, error) if error is not None else (path, None)
 
 
-def discard_recovery(recovery_state: RecoveryState, config: AppConfig) -> None:
-    """Discard a failed recovery session by recording it and archiving the journal."""
-    journal = SessionJournal(
-        session_id=recovery_state.recovered_session_id, config=config
-    )
-    journal.record_session_discarded()
-
-    journal_file = Path(recovery_state.journal_path)
-    journal_dir = journal_file.parent
-    archive_dir = journal_dir / "_archived"
-    try:
-        archive_dir.mkdir(parents=True, exist_ok=True)
-        journal_file.rename(archive_dir / journal_file.name)
-    except Exception:
-        logger.warning(
-            "Failed to archive journal %s after discard",
-            journal_file,
-        )
+def discard_recovery(recovery_state: RecoveryState, config: AppConfig) -> str | None:
+    """Return a retryable error if the journal cannot record this discard."""
+    return _record_recovery(recovery_state, config, None)

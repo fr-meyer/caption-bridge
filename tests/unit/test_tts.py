@@ -74,6 +74,7 @@ class _SessionManager:
 
 def _config(**overrides):
     values = {
+        "tts_enabled": True,
         "tts_queue_max": 50,
         "tts_voice_id": "voice-1",
         "tts_model": "tts-model",
@@ -327,3 +328,101 @@ def test_synth_start_is_recorded_only_when_provider_is_called() -> None:
     asyncio.run(dispatcher._synthesise(_job()))
     assert starts == [7]
     assert speech.calls == 1
+
+
+def test_documented_presets_and_explicit_override_are_sent_unchanged():
+    for language, override, expected in (
+        ("en", None, "en_paul_neutral"), ("fr", "", "fr_marie_neutral"),
+        ("en", "selected", "selected"), ("de", "selected", "selected"),
+    ):
+        dispatcher, _, speech = _dispatcher([], tts_voice_id=override)
+        requests = []
+
+        async def complete(**kwargs):
+            requests.append(kwargs["voice_id"])
+            return _Stream([SimpleNamespace(audio_data="audio")])
+
+        speech.complete_async = complete
+        job = _job()
+        job.language = language
+        asyncio.run(dispatcher._synthesise(job))
+        assert requests == [expected]
+
+
+def test_unmapped_language_does_not_replace_backlogged_speech_or_request_a_guess():
+    dispatcher, manager, speech = _dispatcher([], tts_voice_id=None)
+    dispatcher.enqueue_live(_segment(1))
+    segment = _segment(2)
+    segment.target_language = "de"
+    dispatcher.enqueue_live(segment)
+    dispatcher.enqueue_replay(3, "caption", "de")
+    assert speech.calls == 0
+    assert dispatcher._queue.qsize() == 1
+    assert dispatcher._queue.get_nowait().seq == 1
+    assert [event["seq"] for event in manager.events if event["type"] == "tts_skipped"] == [2, 3]
+
+
+def test_rejected_voice_is_isolated_from_other_presets():
+    dispatcher, manager, speech = _dispatcher(
+        [RuntimeError("invalid_voice"), _Stream([SimpleNamespace(audio_data="audio")])],
+        tts_voice_id=None,
+    )
+    job = _job()
+    asyncio.run(dispatcher._synthesise(job))
+    asyncio.run(dispatcher._synthesise(job))
+    assert speech.calls == 1
+    assert any(event["type"] == "tts_skipped" and event["reason"] == "invalid_voice_config"
+               for event in manager.events)
+    job.language = "fr"
+    asyncio.run(dispatcher._synthesise(job))
+    assert speech.calls == 2
+
+
+def test_known_bad_voice_cannot_displace_valid_replay_or_live_speech():
+    dispatcher, manager, speech = _dispatcher(
+        [RuntimeError("invalid_voice")], tts_voice_id=None, tts_queue_max=1,
+    )
+    asyncio.run(dispatcher._synthesise(_job()))
+    assert dispatcher.supported_languages == ["fr"]
+    assert manager.events[-1]["tts_supported_languages"] == ["fr"]
+    dispatcher.enqueue_replay(1, "caption", "fr")
+    dispatcher.enqueue_replay(2, "caption", "en")
+    dispatcher.enqueue_live(_segment(3))
+    assert dispatcher._queue.get_nowait().seq == 1
+    assert dispatcher._queue.empty() and speech.calls == 1
+    assert [(event["seq"], event["reason"]) for event in manager.events
+            if event["type"] == "tts_skipped"] == [
+        (2, "invalid_voice_config"), (3, "invalid_voice_config"),
+    ]
+
+
+def test_replay_uses_caption_language_and_saved_voice_without_expanding_language_set():
+    for language, override, expected in (
+        ("en", None, "en_paul_neutral"), ("fr", "", "fr_marie_neutral"),
+        ("de", "PRIVATE_VOICE", "PRIVATE_VOICE"), ("en", "PRIVATE_VOICE", "PRIVATE_VOICE"),
+    ):
+        dispatcher, manager, speech = _dispatcher([], tts_voice_id=override)
+        requests = []
+
+        async def complete(**kwargs):
+            requests.append(kwargs["voice_id"])
+            return _Stream([SimpleNamespace(audio_data="audio")])
+
+        speech.complete_async = complete
+        dispatcher.enqueue_replay(1, "caption", language)
+        dispatcher.enqueue_replay(2, "unsupported", "ko")
+        job = dispatcher._queue.get_nowait()
+        assert job.seq == 1 and job.kind == "replay"
+        asyncio.run(dispatcher._synthesise(job))
+        assert requests == [expected]
+        assert expected not in repr(manager.events)
+
+
+def test_disabled_speech_cannot_reach_provider_through_dispatcher():
+    dispatcher, _, speech = _dispatcher([], tts_enabled=False)
+    assert not dispatcher.supported_languages
+    dispatcher.enqueue_live(_segment(1))
+    dispatcher.enqueue_replay(2, "caption", "en")
+    assert dispatcher._queue.empty()
+    asyncio.run(dispatcher._synthesise(_job()))
+    assert speech.calls == 0

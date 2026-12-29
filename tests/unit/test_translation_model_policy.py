@@ -347,3 +347,68 @@ def test_default_is_unchanged_and_deprecated_medium_is_not_revived():
                     models.EXECUTION_POLICIES)[0]
     assert not row["enabled"]
     assert row["reason"] == "lifecycle_deprecated"
+
+
+@pytest.mark.parametrize("fixed,major,latest", [(LARGE, MAJOR, LATEST), (GLM, *ALIASES)])
+def test_reciprocal_siblings_require_a_single_direct_build_in_every_order(fixed, major, latest):
+    from itertools import permutations
+
+    rows = [account(fixed, aliases=[major, latest]), account(major, aliases=[fixed, latest]),
+            account(latest, aliases=[fixed, major])]
+    for order in permutations(rows):
+        choices = by_id(populate(list(order)))
+        assert list(choices) == [latest]
+        assert choices[latest]["enabled"]
+        assert choices[latest]["catalogue_target"] == fixed
+
+
+@pytest.mark.parametrize("mutation", [
+    "unknown", "two-builds", "missing-backlink", "disconnected", "no-root", "wrong-capability",
+    "different-date", "inconsistent-duplicate", "family", "policy", "self", "unknown-build",
+])
+def test_incomplete_or_conflicting_sibling_evidence_never_promotes_latest(mutation):
+    rows = [account(LARGE, aliases=[MAJOR, LATEST]), account(MAJOR, aliases=[LARGE, LATEST]),
+            account(LATEST, aliases=[LARGE, MAJOR])]
+    lifecycle = copy.deepcopy(models.LIFECYCLE)
+    policies = copy.deepcopy(models.EXECUTION_POLICIES)
+    if mutation == "unknown":
+        rows.append(account("unknown", aliases=[MAJOR]))
+    elif mutation == "two-builds":
+        rows.append(account(GLM, aliases=[LATEST]))
+    elif mutation == "missing-backlink":
+        rows[1]["aliases"].remove(LARGE)
+    elif mutation == "disconnected":
+        rows[2]["aliases"].remove(MAJOR)
+    elif mutation == "no-root":
+        rows.pop(0)
+    elif mutation == "wrong-capability":
+        rows[1]["capabilities"]["reasoning"] = 1
+    elif mutation == "different-date":
+        rows[1]["deprecation"] = "2099-01-01"
+    elif mutation == "inconsistent-duplicate":
+        rows.append(account(MAJOR))
+    elif mutation == "family":
+        lifecycle[MAJOR]["family"] = "other"
+    elif mutation == "policy":
+        policies[MAJOR]["max_tokens"] = 99
+    elif mutation == "self":
+        rows[2]["aliases"].append(LATEST)
+    elif mutation == "unknown-build":
+        rows.append(account("unreviewed", aliases=[LARGE]))
+    choices = by_id(populate(rows, lifecycle=lifecycle, policies=policies))
+    assert not choices[LATEST]["enabled"]
+
+
+@pytest.mark.parametrize("claimant", [None, "", "unknown"])
+@pytest.mark.parametrize("spelling", [LATEST, LARGE])
+def test_unidentified_claim_cannot_corroborate_alias_or_its_target(claimant, spelling):
+    rows = [account(LARGE, aliases=[LATEST]), account(claimant, aliases=[spelling])]
+    choices = by_id(populate(rows))
+    assert not choices[LATEST]["enabled"]
+    assert choices[LARGE]["enabled"]
+
+
+def test_reciprocal_pair_can_resolve_to_the_direct_version():
+    choices = by_id(populate([account(LARGE, aliases=[LATEST]), account(LATEST, aliases=[LARGE])]))
+    assert list(choices) == [LATEST]
+    assert choices[LATEST]["catalogue_target"] == LARGE

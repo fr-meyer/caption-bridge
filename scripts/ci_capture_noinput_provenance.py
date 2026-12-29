@@ -9,6 +9,7 @@ import argparse
 import hashlib
 import json
 import os
+import plistlib
 import re
 import stat
 import subprocess
@@ -27,6 +28,7 @@ from native.caption_helper.capture_diagnostics import (  # noqa: E402
     terminal_shape_error,
 )
 from native.caption_helper.qualify_budget import valid_budget_wait_statuses  # noqa: E402
+from scripts.attended_native_admission import MIN_CAPTURE_MS  # noqa: E402
 
 IMAGES = ('CaptureController', 'CaptureGuardianA', 'CaptureGuardianB', 'CaptureHelper')
 ROLES = IMAGES[1:]
@@ -164,7 +166,7 @@ def checked_receipt(value, returncode):
     require(valid_budget_wait_statuses(terminal['wait_status']), 'RECEIPT_SCHEMA')
     require(all(pid > 1 for pid in terminal['pids'])
             and integer(value['sequence'], 1, 2**63 - 1)
-            and integer(value['reserved_ms'], 1, 2000), 'RECEIPT_SCHEMA')
+            and integer(value['reserved_ms'], MIN_CAPTURE_MS, 2000), 'RECEIPT_SCHEMA')
     return value
 
 
@@ -197,6 +199,24 @@ def image_hashes(build):
     return {name: digest(regular_bytes(directory / name, 32 * 1024 * 1024)) for name in IMAGES}
 
 
+def check_signed_entitlements(name, raw):
+    """Check the signed image itself. Source plists alone do not prove the privileges."""
+    class UniqueDict(dict):
+        def __setitem__(self, key, value):
+            require(key not in self, 'CODE_SIGNATURE')
+            super().__setitem__(key, value)
+
+    # codesign returns empty stdout when there are no signed entitlements.
+    try:
+        rights = plistlib.loads(raw, fmt=plistlib.FMT_XML, dict_type=UniqueDict) if raw else {}
+    except Exception:
+        raise Rejected('CODE_SIGNATURE') from None
+    expected = ({'com.apple.security.app-sandbox', 'com.apple.security.device.microphone'}
+                if name == 'CaptureHelper' else set())
+    require(name in IMAGES and isinstance(rights, dict) and set(rights) == expected
+            and all(value is True for value in rights.values()), 'CODE_SIGNATURE')
+
+
 def signed_snapshot(build):
     hashes = image_hashes(build)
     directory = build / 'CaptionHelper.app/Contents/MacOS'
@@ -208,6 +228,9 @@ def signed_snapshot(build):
         identifiers = re.findall(r'^Identifier=(.+)$', text, re.M)
         cdhashes = re.findall(r'^CDHash=([0-9a-f]{40,64})$', text, re.M)
         require(identifiers == [IDENTIFIERS[name]] and len(cdhashes) == 1, 'CODE_SIGNATURE')
+        rights, _ = tool(['/usr/bin/codesign', '--display', '--entitlements', '-', '--xml',
+                          str(directory / name)])
+        check_signed_entitlements(name, rights)
         images[name] = dict(sha256=hashes[name], identifier=identifiers[0], cdhash=cdhashes[0])
     pin_bytes = regular_bytes(build / 'capture_pins.h', 8192)
     identifiers = ','.join('"' + IDENTIFIERS[name] + '"' for name in ROLES)

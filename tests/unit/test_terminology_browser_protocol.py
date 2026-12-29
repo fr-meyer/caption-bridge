@@ -106,8 +106,9 @@ const input=JSON.parse(require('node:fs').readFileSync(0,'utf8'));
 const order=[], forwarded=[];
 class Socket {send(payload) {order.push('wire');forwarded.push(JSON.parse(payload));}}
 const context={window:{},WebSocket:Socket,appState:{
+    ttsLanguages:new Set(input.languages),
     captions:[],autoScroll:false,connectionState:'connecting',connectionLifecycle:null,
-},els:{},
+},els:{},renderTtsControls() {},
     prependCaptionEntry(entry) {assert.equal(entry.seq,1);order.push('renderer');}};
 vm.createContext(context);vm.runInContext(input.init,context);
 const socket=new Socket();context.send=message=>socket.send(JSON.stringify(message));
@@ -126,6 +127,7 @@ assert.equal(context.appState.captions[0].translatedText,input.caption.translate
 console.log(JSON.stringify({model_only:true,actual_browser:false,dom_renderer_stub:true,
     production_ack_observed:true,seq:forwarded[0].seq}));
 """], input=json.dumps({"caption": caption, "lifecycle": snapshot["connection_lifecycle"],
+                        "languages": snapshot["tts_supported_languages"],
                           "handler": source[start:end], "init": init}),
         capture_output=True, text=True, timeout=5, check=False)
     assert result.returncode == 0, result.stderr

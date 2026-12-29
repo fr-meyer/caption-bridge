@@ -82,17 +82,64 @@ def _same_capabilities(left, right):
     )
 
 
+def reciprocal_alias_targets(rows, lifecycle, policies):
+    """Accept peers only when every member directly corroborates the same group.
+
+    Some catalogues return one record per spelling and list every *other*
+    spelling as an alias. A major and a latest alias can then appear to
+    target one another. Never follow a chain or discard external claimants.
+    """
+    inbound, originals = {}, {}
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        model = row.get("id")
+        aliases = row.get("aliases")
+        if isinstance(aliases, list) and len(aliases) > 100:
+            raise ValueError("Account alias list exceeds limit")
+        if isinstance(model, str) and model in lifecycle:
+            originals.setdefault(model, []).append(row)
+        if isinstance(aliases, list):
+            for alias in aliases:
+                if isinstance(alias, str) and alias in lifecycle:
+                    inbound.setdefault(alias, set()).add(model if isinstance(model, str) else None)
+
+    result = {}
+    for fixed, cards in originals.items():
+        evidence = lifecycle[fixed]
+        if evidence.get("alias") or evidence.get("status") != "active":
+            continue
+        peers = inbound.get(fixed, set())
+        if not peers or any(not peer or lifecycle.get(peer, {}).get("alias") != peer
+                            or lifecycle[peer].get("status") != "active"
+                            or alias_target_error(peer, fixed, lifecycle, policies) for peer in peers):
+            continue
+        group = peers | {fixed}
+        if any(member not in originals or inbound.get(member) != group - {member} for member in group):
+            continue
+        first = cards[0]
+        if all(isinstance(card.get("aliases"), list)
+               and all(isinstance(value, str) for value in card["aliases"])
+               and set(card["aliases"]) == group - {member}
+               and _same_capabilities(card.get("capabilities"), first.get("capabilities"))
+               and card.get("deprecation") == first.get("deprecation")
+               for member in group for card in originals[member]):
+            result.update(dict.fromkeys(peers, fixed))
+    return result
+
+
 def reconcile(rows, lifecycle, policies):
     """Never infer lifecycle, family, alias or execution contract from an ID."""
+    reciprocal = reciprocal_alias_targets(rows, lifecycle, policies)
     expanded = []
+    unverified_claims = set()
     for row in rows:
         if not isinstance(row, dict):
             continue
         aliases = row.get("aliases", [])
-        if isinstance(aliases, list) and len(aliases) > 100:
-            # Truncation could discard a second target for a selected alias.
-            raise ValueError("Account alias list exceeds limit")
         if not isinstance(row.get("id"), str) or not row["id"]:
+            if isinstance(aliases, list):
+                unverified_claims.update(key for key in aliases if isinstance(key, str))
             continue
         # This annotation belongs to reconciliation, never to account input.
         # Derive it below only from an observed row's explicit alias declaration.
@@ -101,7 +148,16 @@ def reconcile(rows, lifecycle, policies):
         expanded.append(row)
         if isinstance(aliases, list):
             for alias in aliases:
-                if isinstance(alias, str) and lifecycle.get(alias, {}).get("alias") == alias:
+                if not isinstance(alias, str) or alias not in lifecycle:
+                    continue
+                if lifecycle[alias].get("alias") != alias:
+                    # A direct fixed selection still has its own account card.
+                    # Do not resolve another name through this disputed build.
+                    if reciprocal.get(row["id"]) != alias:
+                        unverified_claims.add(alias)
+                else:
+                    if alias in reciprocal and reciprocal[alias] != row["id"]:
+                        continue  # Only the common fixed record declares the target.
                     expanded.append(dict(row, id=alias, catalogue_target=row["id"]))
     by_id = {}
     for row in expanded:
@@ -137,6 +193,10 @@ def reconcile(rows, lifecycle, policies):
             pass
         elif len(targets) > 1 or model in conflicts or target in conflicts:
             reason = "conflicting_account_metadata"
+        elif model in unverified_claims and evidence.get("alias") == model:
+            reason = "conflicting_account_metadata"
+        elif target in unverified_claims:
+            reason = "ambiguous_target"
         elif capabilities.get("completion_chat") is not True:
             reason = "text_chat_not_supported"
         elif evidence.get("status") != "active":

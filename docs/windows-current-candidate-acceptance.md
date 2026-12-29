@@ -54,13 +54,30 @@ pwsh -NoProfile -File scripts/windows_v050_software_acceptance.ps1 `
    smuggled through the guarded runner's child-process allowlist:
 
 ~~~sh
-python -B -m pytest -p no:cacheprovider -q -ra tests/unit/test_headless_audio_import.py tests/unit/test_offline_receipt_metadata.py
+python -B -m pytest -p no:cacheprovider -q -ra tests/unit/test_headless_audio_import.py tests/unit/test_offline_receipt_metadata.py tests/unit/test_windows_lifecycle.py
 ~~~
 
-A skipped PowerShell parser or Windows lock test stays skipped, not passed. The
-strict expected failure for the POSIX controller's Windows Python path remains
-an acknowledged limitation, not an ordinary Windows lifecycle success. Do not
-remove it, broaden process termination or ignore ownership tokens to make green.
+The native controller check needs the checkout's own `.venv\Scripts\python.exe`.
+Its synthetic child uses the existing guarded fixture app and a temporary runtime.
+It verifies fresh-controller status, duplicate Start, stale PID, creation token,
+argv and event mismatches, cooperative Stop, zero exit and listener closure.
+Record its pytest result separately from the PowerShell browser receipt. A
+skipped Win32, lock-byte or PowerShell parser check is still unverified.
+
+## Windows controller ownership
+
+The existing `scripts.caption_bridge_ctl` commands use the same command lock
+and preflight checks. The Windows owner binds an exclusive IPv4 loopback
+listener. The running interpreter checks its venv, executable image and parsed
+launch arguments. It registers its own PID and OS creation time, which may
+differ from a venv redirector's. It waits for the controller to persist state
+before starting Uvicorn. Losing the startup pipe aborts an unconfirmed launch.
+
+Stop opens the matching per-session Windows event and waits on the verified
+process handle for clean shutdown. No HTTP shutdown route or PID-based kill is
+used. Run commands in the same Windows sign-in session. An identity mismatch
+or unconfirmed exit retains state. Verify the original process and listener
+are both gone before archiving stale runtime state. Never force a stop by PID.
 
 ## Recovery, including failed attempts
 
@@ -86,11 +103,10 @@ the programme's single owner handoff, not as unsolicited participant messages.
   command and missing execution permission. Prefer existing current-head hosted
   Windows CI when eligible. No admin, credential change or new account required
   merely to report a software result. Do not call ordinary engineering owner-blocked.
-- **Supported native ownership path**: the ordinary controller is POSIX-only.
-  A reviewed Windows start/stop adapter must establish executable/argv and process
-  creation identity, single owner, stale-PID refusal and verified owned closure.
-  Until implemented and independently reviewed, do not offer native Windows use.
-  This is engineering work, not a permission dialog the attendee can waive.
+- **Supported native ownership path** requires an independent review and a
+  passing exact-candidate controller test on Windows. A software pass covers
+  the guarded synthetic service only. The normal microphone preflight and
+  native audio session still require separate attended verification.
 - **Attended device choice**: only after software/native-ownership prerequisites,
   request whether Windows is actually required, a quiet private window, the
   intended input/output, operator presence and permission-prompt control. A human

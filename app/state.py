@@ -29,7 +29,7 @@ from app.translation_models import (
 )
 
 if TYPE_CHECKING:
-    from app.journal import SessionJournal
+    from app.journal import RecoveryResult, SessionJournal
     from app.translate import TranslationDispatcher
     from app.tts import TTSDispatcher
 
@@ -196,6 +196,14 @@ class RecoveryState(BaseModel):
     journal_path: str
     last_error: str
     created_at: datetime = Field(default_factory=_utcnow)
+    # Only this process knows an export completed before its journal write failed.
+    completed_export_path: str | None = None
+    # Bind a browser decision to one failed attempt, even across reconnects.
+    action_id: str = Field(default_factory=_uuid)
+
+    def action_failed(self, error: str) -> None:
+        self.last_error = error
+        self.action_id = _uuid()
 
 
 # ---------------------------------------------------------------------------
@@ -232,6 +240,7 @@ class SessionManager:
         self.input_devices = None  # Runtime-only metadata; excluded from Session/journal/export.
         self.recovery_notice: RecoveryNotice | None = None
         self.recovery_state: RecoveryState | None = None
+        self._remaining_recoveries: deque[tuple[RecoveryNotice, RecoveryState]] = deque()
         self._listeners: list[EventListener] = []
         self._elapsed_task: asyncio.Task[None] | None = None
         self._grace_task: asyncio.Task[None] | None = None
@@ -249,6 +258,34 @@ class SessionManager:
 
     def set_journal(self, journal: SessionJournal) -> None:
         self._journal = journal
+
+    def set_recovery(self, result: RecoveryResult) -> None:
+        self.recovery_notice = result.notice
+        self.recovery_state = result.recovery_state
+        self._remaining_recoveries = deque(result.remaining_failures)
+
+    def resolve_recovery(self, export_path: str | None) -> None:
+        """Advance exactly one resolved journal, without re-exporting the others."""
+        state = self.recovery_state
+        if state is None:
+            return
+        if self._remaining_recoveries:
+            self.recovery_notice, self.recovery_state = self._remaining_recoveries.popleft()
+            return
+        self.recovery_state = None
+        self.recovery_notice = RecoveryNotice(
+            recovered_session_id=state.recovered_session_id,
+            status="success", export_path=export_path, created_at=state.created_at,
+        ) if export_path is not None else None
+
+    def _recovery_snapshot(self) -> dict[str, Any] | None:
+        if self.recovery_notice is None:
+            return None
+        notice = self.recovery_notice.model_dump(mode="json")
+        if self.recovery_state is not None:
+            notice["action_id"] = self.recovery_state.action_id
+            notice["unresolved"] = 1 + len(self._remaining_recoveries)
+        return notice
 
     def _new_session(self) -> Session:
         target = self.config.default_target_language
@@ -700,6 +737,7 @@ class SessionManager:
         from app.ws import get_ws_metrics
 
         s = self.session
+        speech_languages = getattr(self._tts_dispatcher, "supported_languages", None)
         return {
             "session_id": s.id,
             "input_devices": self.input_devices.snapshot() if self.input_devices else None,
@@ -708,6 +746,10 @@ class SessionManager:
             "checks": [c.model_dump(mode="json") for c in self.checks],
             "tts_epoch": self._tts_dispatcher._tts_epoch if self._tts_dispatcher else 0,
             "tts_streaming_playback": self.config.tts_streaming_playback,
+            "tts_supported_languages": (
+                speech_languages if self.config.tts_enabled and not s.source_only
+                and isinstance(speech_languages, list) else []
+            ),
             "tts_queue": self._tts_dispatcher.get_speech_state() if self._tts_dispatcher else None,
             "source_partial": s.source_partial,
             "segments": [seg.model_dump(mode="json") for seg in s.segments],
@@ -718,11 +760,7 @@ class SessionManager:
                 if s.export_failure
                 else None
             ),
-            "recovery_notice": (
-                self.recovery_notice.model_dump(mode="json")
-                if self.recovery_notice
-                else None
-            ),
+            "recovery_notice": self._recovery_snapshot(),
             "source_only": s.source_only,
             "source_language": s.source_language,
             "target_language": s.target_language,

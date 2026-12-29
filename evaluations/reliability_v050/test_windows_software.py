@@ -111,15 +111,12 @@ def test_real_application_fixture_lifespan_never_queries_devices_or_providers(tm
     asyncio.run(asyncio.wait_for(scenario(), 2))
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="app.lifecycle is Mac/POSIX; Windows Scripts/process ownership remains unsupported",
-)
-def test_mac_lifecycle_does_not_yet_implement_windows_native_python_path(tmp_path):
+def test_controller_uses_platform_venv_python(tmp_path):
     controller = LifecycleController(
         tmp_path, paths=RuntimePaths(tmp_path / "state.json", tmp_path / "log")
     )
-    assert controller.python_path == tmp_path / ".venv" / "Scripts" / "python.exe"
+    binary = "Scripts/python.exe" if os.name == "nt" else "bin/python"
+    assert controller.python_path == tmp_path / ".venv" / binary
 
 
 def _check_powershell_ast():

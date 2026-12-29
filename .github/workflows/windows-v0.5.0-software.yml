@@ -66,7 +66,7 @@ jobs:
         working-directory: source
         run: |
           $python = Join-Path (Get-Location).Path '.venv\Scripts\python.exe'
-          & $python -B -m pytest -p no:cacheprovider -q -ra tests/unit/test_headless_audio_import.py tests/unit/test_offline_receipt_metadata.py
+          & $python -B -m pytest -p no:cacheprovider -q -ra tests/unit/test_headless_audio_import.py tests/unit/test_offline_receipt_metadata.py tests/unit/test_windows_lifecycle.py
           if ($LASTEXITCODE -ne 0) { throw 'Isolated software regressions failed.' }
 
       - name: Record software identity and select an existing browser
@@ -109,7 +109,7 @@ jobs:
           @"
           Native Windows software fixture passed at $env:CAPTION_EXPECTED_SHA.
           Existing bounded contracts and fake app/idle DOM/owned teardown passed.
-          Physical input/output, audibility, live providers and the ordinary
-          Mac/POSIX controller's native Windows lifecycle remain unqualified.
+          Windows controller ownership and cooperative stop passed with a synthetic app.
+          Physical input/output, audibility and live providers remain unqualified.
           This job installs no browser and changes no application defaults.
           "@ >> $env:GITHUB_STEP_SUMMARY

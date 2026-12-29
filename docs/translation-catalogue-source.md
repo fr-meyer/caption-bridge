@@ -2,6 +2,35 @@
 
 Source implementation completed in the exclusive E worktree. Not a deployment or live qualification claim. No authenticated account request, inference, capture, device operation or provider spend occurred. Only unauthenticated official public model cards were read.
 
+## Reciprocal catalogue entries and offline review
+
+A single release can have several account entries. Each entry may list
+the other names, including the fixed name. A group only counts as a
+single direct declaration if every member lists all its peers, every
+incoming claim belongs to the group, and the lifecycle, capabilities,
+deprecation and execution policy agree. Unknown claimants, self-links
+and incomplete multi-target groups cannot corroborate an alias. An
+independently listed eligible fixed build remains selectable when the
+rolling name cannot be proved. A response that echoes the requested
+alias still leaves the response version unknown.
+
+Use `scripts/assess_account_catalogue.py` for a separate offline review.
+Its `project_rows` function reduces in-memory model metadata to public
+IDs, a placeholder for omitted names, boolean capabilities and dates.
+Use the projection unchanged in the `data` field alongside a UTC
+`observed_at` and a boolean `workspace_confirmed`. Keep this input and
+the resulting report private. Supply only current official HTML model
+cards named by their URL slug, including GLM 5.4, in the cards directory.
+
+```sh
+python scripts/assess_account_catalogue.py --cards "$CARD_DIR" < "$REDACTED_INPUT"
+```
+
+The review uses stricter checks for fixed names claimed by other
+records and for workspace confirmation. It grants no execution rights.
+It cannot establish pricing, live quality, recording permission or the
+region and retention terms for a workspace.
+
 ## December 29, 2026 update
 
 [Mistral's model lifecycle guide](https://docs.mistral.ai/inference/model-lifecycle)

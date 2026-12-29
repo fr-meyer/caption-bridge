@@ -113,11 +113,11 @@ fixture's final stage-only software/cleanup results. The passing run covers
 the native Windows software fixture; it does not prove native capture,
 hearing, live provider recovery or the unsupported ordinary Windows controller.
 
-## Separate Windows lifecycle limitation
+## Separate Windows lifecycle coverage
 
-`app.lifecycle` is the Mac/POSIX lifecycle controller: its Python path uses `.venv/bin/python`, process identity uses `ps` plus POSIX parsing, and Stop uses the POSIX signal path. The fake `msvcrt` contention tests do not prove native Windows process ownership. One real Windows lock-byte test is skipped off Windows; a strict expected-failure records the missing `Scripts/python.exe` contract. The new software gate owns its fixture process directly and does not imply that this controller supports Windows.
-
-A separate scoped lifecycle change would need platform-specific Python resolution, immutable Windows process creation identity and argv parsing, owned-only termination, stale-PID protection and Windows command-lock/process tests. Do not repair ownership by ignoring the start token or using a broad process kill. No lifecycle rewrite is included here.
+The historical software run predated the Windows adapter. Its PowerShell fixture
+continues to own its own processes. The [current-candidate packet](windows-current-candidate-acceptance.md)
+describes the separate controller test, identity checks and recovery steps.
 
 ## Post-release physical Windows follow-up
 
