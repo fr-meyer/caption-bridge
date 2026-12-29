@@ -279,7 +279,7 @@ class ReliabilityTracker:
         else:
             duration_ms = 0
         translation = {
-            "total": len(session.segments),
+            "total": sum(s.translation_status != "source_only" for s in session.segments),
             "done": sum(s.translation_status == "done" for s in session.segments),
             "failed": sum(s.translation_status == "failed" for s in session.segments),
             "timed_out": sum(

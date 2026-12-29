@@ -69,6 +69,9 @@ def _write_transcript_txt(export_dir: Path, session: Session) -> None:
             else seg.source_text
         )
 
+        if seg.translation_status == "source_only":
+            lines.append(f"{prefix}{korean_line}\n")
+            continue
         translated_line = (
             seg.translated_text
             if seg.translated_text is not None and seg.translation_status == "done"
@@ -98,6 +101,7 @@ def _compute_quality_summary(session: Session) -> dict:
 
     return {
         "total_segments": len(session.segments),
+        **({"source_only": len(session.segments)} if session.source_only else {}),
         "done": sum(1 for seg in session.segments if seg.translation_status == "done"),
         "failed": sum(1 for seg in session.segments if seg.translation_status == "failed"),
         "timed_out": sum(
@@ -131,6 +135,7 @@ def _write_transcript_json(
 ) -> None:
     data = {
         "session_id": session.id,
+        **({"source_only": True} if session.source_only else {}),
         "source_language": session.source_language,
         "target_language": session.target_language,
         "translation_model_at_export": session.translation_model,

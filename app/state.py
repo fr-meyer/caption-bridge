@@ -47,7 +47,7 @@ Status = Literal[
 ]
 
 SegmentKind = Literal["complete", "reconnect_fragment"]
-TranslationStatus = Literal["pending", "done", "timed_out", "failed"]
+TranslationStatus = Literal["pending", "done", "timed_out", "failed", "source_only"]
 
 
 def _uuid() -> str:
@@ -171,6 +171,7 @@ class Session(BaseModel):
     export_path: str | None = None
     export_failure: ExportFailure | None = None
     journal_path: str | None = None
+    source_only: bool = False
     source_language: str = "auto"
     target_language: str = "en"
     translation_model: str | None = None
@@ -375,11 +376,15 @@ class SessionManager:
         self.session.source_partial = text
         self._emit("source_partial", {"text": text})
 
-    def finalize_segment(self, text: str) -> None:
-        seg = Segment(
+    def _new_segment(self, text: str, kind: SegmentKind) -> Segment:
+        if self.session.source_only:
+            # Terminal before the journal write. No translation request metadata.
+            return Segment(seq=self.session.next_seq, source_text=text,
+                           segment_kind=kind, translation_status="source_only")
+        return Segment(
             seq=self.session.next_seq,
             source_text=text,
-            segment_kind="complete",
+            segment_kind=kind,
             target_language=self.session.target_language,
             translation_model=self.session.translation_model,
             translation_model_revision=self.session.translation_model_revision,
@@ -390,6 +395,9 @@ class SessionManager:
             ),
             translation_prompt_version=TRANSLATION_PROMPT_VERSION,
         )
+
+    def finalize_segment(self, text: str) -> None:
+        seg = self._new_segment(text, "complete")
         self.session.next_seq += 1
         self.session.segments.append(seg)
         if self._journal is not None:
@@ -402,20 +410,7 @@ class SessionManager:
         self._try_deliver()
 
     def finalize_reconnect_fragment(self, text: str) -> None:
-        seg = Segment(
-            seq=self.session.next_seq,
-            source_text=text,
-            segment_kind="reconnect_fragment",
-            target_language=self.session.target_language,
-            translation_model=self.session.translation_model,
-            translation_model_revision=self.session.translation_model_revision,
-            translation_reasoning_effort=self.session.translation_reasoning_effort,
-            translation_max_tokens=translation_output_limit(
-                self.session.translation_model or self.config.translate_model,
-                self.session.translation_reasoning_effort or "default",
-            ),
-            translation_prompt_version=TRANSLATION_PROMPT_VERSION,
-        )
+        seg = self._new_segment(text, "reconnect_fragment")
         self.session.next_seq += 1
         self.session.segments.append(seg)
         if self._journal is not None:
@@ -430,7 +425,7 @@ class SessionManager:
         self._try_deliver()
 
     def _dispatch_translation(self, seg: Segment) -> None:
-        if self._dispatcher is None:
+        if self.session.source_only or self._dispatcher is None:
             return
         n = self.config.translation_context_segments
         context = self.session.segments[-(n + 1):-1]
@@ -453,6 +448,8 @@ class SessionManager:
         session_id: str,
         quality: SegmentQuality | None = None,
     ) -> None:
+        if self.session.source_only:
+            return
         if session_id != self.session.id:
             logger.warning(
                 "mark_translated: ignoring stale callback for seq #%d "
@@ -481,6 +478,8 @@ class SessionManager:
         self._try_deliver()
 
     def mark_translation_timed_out(self, seq: int, session_id: str) -> None:
+        if self.session.source_only:
+            return
         if session_id != self.session.id:
             logger.warning(
                 "mark_translation_timed_out: ignoring stale callback for seq #%d "
@@ -501,6 +500,8 @@ class SessionManager:
     def mark_translation_failed(
         self, seq: int, session_id: str, reason: str | None = None
     ) -> None:
+        if self.session.source_only:
+            return
         if session_id != self.session.id:
             logger.warning(
                 "mark_translation_failed: ignoring stale callback for seq #%d "
@@ -587,7 +588,7 @@ class SessionManager:
                 self._journal.record_session_started()
                 if self.session.caption_profile is not None:
                     self._journal.record_caption_profile(self.session.caption_profile)
-                if self.session.translation_model is not None:
+                if not self.session.source_only and self.session.translation_model is not None:
                     self._journal.record_translation_model_start(
                         self.session.translation_model,
                         self.session.translation_reasoning_effort,
@@ -608,6 +609,8 @@ class SessionManager:
                 self._journal.record_session_stopped()
 
         status_data: dict[str, Any] = {"status": status}
+        if self.session.source_only:
+            status_data["source_only"] = True
         if status == "listening" and self.session.started_at is not None:
             status_data["started_at"] = self.session.started_at.isoformat()
         self._emit("status", status_data)
@@ -665,7 +668,12 @@ class SessionManager:
         if should_record_discard:
             self._reliability.set_export_outcome("discarded")
             self._write_reliability_record()
+        previous = self.session
         self.session = self._new_session()
+        if previous.source_only:
+            # Keep the dormant selection for the next explicit, validated Start.
+            self.session.translation_model = previous.translation_model
+            self.session.translation_reasoning_effort = previous.translation_reasoning_effort
         if self.input_devices is not None:
             self.input_devices.reset()
         self._journal = None
@@ -705,6 +713,7 @@ class SessionManager:
                 if self.recovery_notice
                 else None
             ),
+            "source_only": s.source_only,
             "source_language": s.source_language,
             "target_language": s.target_language,
             "translation_model": s.translation_model,
@@ -746,6 +755,8 @@ class SessionManager:
         )
 
     def set_translation_settings(self, raw_model: object, raw_effort: object) -> None:
+        if self.session.source_only:
+            raise ValueError("Start a new session before choosing translation settings.")
         model = validate_translation_model(raw_model, self.config)
         effort = validate_reasoning_effort(raw_effort, model)
         if self.session.status == "session_ended":

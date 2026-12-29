@@ -263,6 +263,7 @@ header .title {
     border-left: 3px solid var(--accent);
 }
 
+.caption-source.source-only,
 .caption-translated {
     font-size: var(--caption-font-size);
     font-weight: 500;

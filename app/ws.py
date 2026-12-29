@@ -402,6 +402,8 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
         )
 
         async def _refresh_models(*, renew=False) -> None:
+            if manager.session.source_only:
+                return
             if catalogue_loader is not None:
                 lifecycle = dict(LIFECYCLE)
                 async def load_metadata():
@@ -457,7 +459,7 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                     logger.warning("Invalid WebSocket command type")
                     continue
 
-                if msg_type == "start":
+                if msg_type in {"start", "start_source_only"}:
                     await _handle_start(msg, outbound_queue, obs)
                 elif msg_type == "refresh_translation_models":
                     if catalogue_task is None or catalogue_task.done():
@@ -567,7 +569,7 @@ def _reject_native_output(queue, obs) -> None:
 
 async def _handle_tts_audio_enabled() -> None:
     assert manager is not None
-    if _native_output_closed():
+    if manager.session.source_only or _native_output_closed():
         return
     if manager._tts_dispatcher is None:
         return
@@ -581,6 +583,8 @@ async def _handle_tts_mute(
     obs: _OutboundObsState,
 ) -> None:
     assert manager is not None
+    if manager.session.source_only and msg.get("muted") is not True:
+        return
     if msg.get("muted") is False and _native_output_closed():
         _reject_native_output(outbound_queue, obs)
         return
@@ -622,6 +626,11 @@ async def _handle_tts_replay(
     obs: _OutboundObsState,
 ) -> None:
     assert manager is not None
+    if manager.session.source_only:
+        _enqueue_outbound(outbound_queue, {
+            "type": "error", "message": "tts_replay: source-only session",
+        }, obs)
+        return
     if _native_output_closed():
         _reject_native_output(outbound_queue, obs)
         return
@@ -741,6 +750,22 @@ async def _handle_set_translation_model(
         )
 
 
+def _dormant_selection(msg: dict, owner: SessionManager) -> tuple[str, str]:
+    """Remember the displayed choice only. Ordinary Start must revalidate it."""
+    session = owner.session
+    if session.segments or session.started_at or (
+        owner._dispatcher is not None and owner._dispatcher.has_pending
+    ):
+        raise ValueError("Source only: previous work is still finishing. Try again later.")
+    model = msg.get("translation_model", session.translation_model)
+    effort = msg.get("translation_reasoning_effort", session.translation_reasoning_effort)
+    if not isinstance(model, str) or not model or (
+        model != session.translation_model and model not in EXECUTION_POLICIES
+    ) or effort not in ("default", "high"):
+        raise ValueError("Source only: cannot preserve this choice. Check translation settings.")
+    return model, effort
+
+
 async def _handle_start(
     msg: dict,
     outbound_queue: asyncio.Queue[tuple[dict[str, Any], float]],
@@ -783,6 +808,18 @@ async def _handle_start(
         )
         return
 
+    # Old servers ignore this distinct command instead of starting translation.
+    source_only = msg.get("type") == "start_source_only"
+    if source_only and start_pipeline is None:
+        _enqueue_outbound(outbound_queue, {
+            "type": "error", "message": "Source only: transcription is unavailable.",
+        }, obs)
+        return
+    if "source_only" in msg or (source_only and tts_muted is not True):
+        _enqueue_outbound(outbound_queue, {
+            "type": "error", "message": "Source only: use Start source only with speech muted.",
+        }, obs)
+        return
     target_language = msg.get("target_language")
     if target_language is not None:
         if not isinstance(target_language, str) or not is_valid_target_language(target_language):
@@ -805,13 +842,16 @@ async def _handle_start(
         )
         return
     try:
-        model = validate_translation_model(
-            msg.get("translation_model", manager.session.translation_model),
-            manager.config,
-        )
-        effort = validate_reasoning_effort(
-            msg.get("translation_reasoning_effort", "default"), model
-        )
+        if source_only:
+            model, effort = _dormant_selection(msg, manager)
+        else:
+            model = validate_translation_model(
+                msg.get("translation_model", manager.session.translation_model),
+                manager.config,
+            )
+            effort = validate_reasoning_effort(
+                msg.get("translation_reasoning_effort", "default"), model
+            )
     except ValueError as exc:
         _enqueue_outbound(
             outbound_queue, {"type": "error", "message": str(exc)}, obs
@@ -824,8 +864,23 @@ async def _handle_start(
         except ValueError as exc:
             _enqueue_outbound(outbound_queue, {"type": "error", "message": str(exc)}, obs)
             return
+    session = manager.session
+    if source_only:
+        # Restore only fields touched below if capture fails before listening.
+        before = {key: getattr(session, key) for key in (
+            "source_only", "target_language", "translation_model", "translation_reasoning_effort",
+            "caption_profile", "glossary", "terminology_version", "terminology_history",
+            "terminology_undo_versions",
+        )}
+        speech = manager._tts_dispatcher
+        was_muted = speech is None or speech._muted
     manager.set_target_language(language)
-    manager.set_translation_settings(model, effort)
+    if source_only:
+        manager.session.source_only = True
+        manager.session.translation_model = model
+        manager.session.translation_reasoning_effort = effort
+    else:
+        manager.set_translation_settings(model, effort)
     manager.session.caption_profile = profile
     terminology.initialize(manager.session, glossary)
 
@@ -837,13 +892,24 @@ async def _handle_start(
             if manager.input_devices is not None:
                 manager._emit("input_devices", manager.input_devices.snapshot())
             manager._emit("terminology_updated", terminology.state(manager.session))
-        except Exception as exc:
+        except (Exception, asyncio.CancelledError) as exc:
+            if (source_only and manager.session is session
+                    and session.status in {"idle_ready", "idle_blocked"}):
+                for key, value in before.items():
+                    setattr(session, key, value)
+                if speech is not None and not was_muted and not _native_output_closed():
+                    speech.set_muted(False)
+            if isinstance(exc, asyncio.CancelledError):
+                raise
             logger.error("Pipeline startup failed: error_type=%s", type(exc).__name__)
             _enqueue_outbound(
                 outbound_queue,
                 {
                     "type": "error",
-                    "message": "Pipeline startup failed. Check readiness and logs.",
+                    "message": (
+                        ("Source only: " if source_only else "")
+                        + "Pipeline startup failed. Check readiness and logs."
+                    ),
                 },
                 obs,
             )

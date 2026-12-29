@@ -37,6 +37,9 @@
         ownershipBlocked: false,
         pipelineDiagnostics: null,
         checks: [],
+        sessionId: null,
+        pendingAction: null,
+        startFeedback: "",
         sourcePartial: "",
         segments: [],
         captions: [],
@@ -48,6 +51,8 @@
         endedAt: null,
         fontSize: DEFAULT_FONT_SIZE,
         sourceVisible: true,
+        sourceOnly: false,
+        supportsSourceOnly: false,
         autoScroll: true,
         modalVisible: false,
         recoverySuppressed: false,
@@ -110,6 +115,9 @@
         els.idlePanel = $("idle-panel");
         els.checklist = $("checklist");
         els.startBtn = $("start-btn");
+        els.sourceOnlyOption = $("source-only-option");
+        els.sourceOnlyStart = $("start-source-only");
+        els.sourceOnlyError = $("source-only-error");
         els.idleHint = $("idle-hint");
         els.sourcePartial = $("source-partial");
         els.captionLog = $("caption-log");
@@ -275,10 +283,34 @@
     }
 
     function send(obj) {
-        if (!appState.ownershipBlocked && appState.connectionState === "connected" &&
-            ws && ws.readyState === WebSocket.OPEN) {
-            ws.send(JSON.stringify(obj));
-        }
+        if (appState.ownershipBlocked || appState.connectionState !== "connected" ||
+            !ws || ws.readyState !== WebSocket.OPEN) return;
+        const starting = obj.type === "start" || obj.type === "start_source_only";
+        const resetting = obj.type === "new_session";
+        if ((starting || resetting) && appState.pendingAction) return;
+        if (starting && (appState.status !== "idle_ready" || els.startBtn.disabled)) return;
+        if (resetting && appState.status !== "session_ended") return;
+        ws.send(JSON.stringify(obj));
+        if (!starting && !resetting) return;
+
+        const action = { type: obj.type, model: obj.translation_model, socket: ws,
+            sessionId: appState.sessionId, notice: "Waiting for the server to confirm the session." };
+        appState.pendingAction = action;
+        appState.startFeedback = "";
+        if (els.sourceOnlyError) els.sourceOnlyError.textContent = "";
+        // A timeout cannot tell us whether the server acted. Never retry or unlock here.
+        action.timer = setTimeout(function () {
+            if (appState.pendingAction !== action) return;
+            action.notice = "Session state is still unknown. Waiting to avoid a duplicate request.";
+            render();
+        }, 10000);
+        render();
+    }
+
+    function finishAction() {
+        clearTimeout(appState.pendingAction.timer);
+        appState.pendingAction = null;
+        els.idleHint.textContent = "";
     }
 
     function blockConnectionOwnership(reason) {
@@ -320,6 +352,8 @@
     // ===== 3.3 Message Handlers =====
 
     function handleMessage(msg) {
+        if (appState.sourceOnly && (msg.type === "translation_model_changed" ||
+            (msg.type === "caption" && msg.translation_status !== "source_only"))) return;
         switch (msg.type) {
             case "translation_catalogue":
                 appState.availableTranslationModels = msg.available_translation_models || [];
@@ -364,7 +398,7 @@
                 handleExportResult(msg);
                 break;
             case "error":
-                handleError(msg);
+                if (!handleIdleStartError(msg.message)) handleError(msg);
                 break;
             case "elapsed":
                 handleElapsed(msg);
@@ -407,11 +441,29 @@
         if (!lifecycle || (appState.connectionLifecycle &&
             lifecycle.connection_id !== appState.connectionLifecycle.connection_id) ||
             !handleConnectionLifecycle(lifecycle) || lifecycle.state !== "admitted") return;
+        const pending = appState.pendingAction;
+        const id = typeof msg.session_id === "string" && msg.session_id;
+        if (pending && !id) return;
+        if (pending && ((pending.sessionId && id !== pending.sessionId) ||
+            (pending.type !== "new_session" && ["listening", "reconnecting", "session_ended"].includes(msg.status)))) {
+            finishAction();
+        }
+        appState.sessionId = id || null;
         appState.connectionState = "connected";
+        if (els.sourceOnlyError) els.sourceOnlyError.textContent = "";
+        appState.startFeedback = "";
         if (audioDevices) {
             audioDevices.snapshot(msg.input_devices, msg.status, msg.session_id);
             audioDevices.refresh();
         }
+        appState.supportsSourceOnly = typeof msg.source_only === "boolean";
+        // A canceled startup can expose a provisional source flag to a new owner.
+        const provisional = msg.source_only === true && ["idle_ready", "idle_blocked"].includes(msg.status);
+        if (provisional && !appState.pendingAction) {
+            appState.pendingAction = { type: "unknown", sessionId: id, socket: null,
+                notice: "Session state is unknown. Waiting to avoid a duplicate request." };
+        }
+        appState.sourceOnly = msg.source_only === true && !provisional;
         appState.status = msg.status;
         appState.pipelineDiagnostics = msg.pipeline_diagnostics || null;
         if (providerNoticeTimer) {
@@ -477,6 +529,7 @@
         for (let i = 0; i < segments.length; i++) {
             const seg = segments[i];
             if (seg.translation_status === "pending") continue;
+            if (appState.sourceOnly && seg.translation_status !== "source_only") continue;
             appState.captions.push({
                 seq: seg.seq,
                 sourceText: seg.source_text,
@@ -510,8 +563,14 @@
         } else if (appState.status === "idle_blocked" || appState.status === "idle_ready") {
             resetSessionPreferences();
         }
-        send({ type: "tts_mute", muted: appState.ttsMuted });
-        if (appState.ttsAudioUnlocked && !appState.captionsOnly) send({ type: "tts_audio_enabled" });
+        if (appState.sourceOnly) {
+            appState.ttsMuted = true;
+            appState.sourceVisible = true;
+        }
+        send({ type: "tts_mute", muted: provisional || appState.ttsMuted });
+        if (appState.ttsAudioUnlocked && !appState.captionsOnly && !appState.sourceOnly && !provisional) {
+            send({ type: "tts_audio_enabled" });
+        }
 
         populateLanguageDropdowns();
         populateModelDropdowns();
@@ -520,6 +579,7 @@
             if (!select || document.getElementById(id)) return;
             var refresh = document.createElement("button");
             refresh.id = id;
+            if (index === 1) els.refreshDrawerModels = refresh;
             refresh.type = "button";
             refresh.textContent = "Refresh model metadata (no inference)";
             refresh.onclick = function () { send({ type: "refresh_translation_models" }); };
@@ -541,6 +601,18 @@
     }
 
     function handleStatus(msg) {
+        if (appState.connectionState !== "connected") return;
+        const active = ["listening", "reconnecting", "session_ended"].includes(msg.status);
+        if (active && appState.pendingAction && appState.pendingAction.type !== "new_session") {
+            finishAction();
+            appState.sourceOnly = msg.source_only === true;
+        }
+        if (active && msg.source_only === true) {
+            appState.sourceOnly = true;
+            appState.sourceVisible = true;
+            appState.ttsMuted = true;
+            clearTtsPlaybackState(true);
+        }
         appState.status = msg.status;
         if (audioDevices) audioDevices.updateStatus(msg.status);
 
@@ -622,6 +694,44 @@
             appState.exportFailureModalVisible = true;
             render();
         }
+    }
+
+    function handleIdleStartError(message) {
+        const action = appState.pendingAction;
+        if (!action) {
+            return /^Source only:/.test(message) ||
+                (["idle_ready", "idle_blocked"].includes(appState.status) && /model|thinking/i.test(message));
+        }
+        // Only definitive, command-specific rejections can re-arm Start on this socket.
+        // In particular, mute and Start can return the same native-output error.
+        const ordinary = action.type === "start";
+        const source = action.type === "start_source_only";
+        if (action.socket !== ws || (!ordinary && !source)) return true;
+        if (ordinary && message === "Choose a listed translation model.") {
+            appState.startFeedback = "Cannot start. Translation model " + action.model +
+                " is unavailable. Choose an available model and try Start again.";
+        } else if (ordinary && message === "Choose an available translation thinking level.") {
+            appState.startFeedback = "Cannot start. Choose an available translation thinking level and try again.";
+        } else if (source && message === "Source only: previous work is still finishing. Try again later.") {
+            els.sourceOnlyError.textContent = "Wait for previous work to finish and try again.";
+        } else if (source && [
+            "Source only: cannot preserve this choice. Check translation settings.",
+            "Source only: transcription is unavailable.",
+            "Source only: use Start source only with speech muted.",
+        ].includes(message)) {
+            els.sourceOnlyError.textContent = "Cannot start source only. Check the session settings.";
+        } else if (["Cannot start: readiness checks not passing",
+            "Cannot start: system is not ready (status: idle_blocked)", "Unsupported target language."].includes(message)) {
+            appState.startFeedback = "Check readiness and your settings before trying Start again.";
+        } else {
+            action.notice = "Session state is unknown. Waiting to avoid a duplicate request.";
+            renderIdlePanel();
+            return true;
+        }
+        finishAction();
+        renderIdlePanel();
+        (els.sourceOnlyError?.textContent ? els.sourceOnlyError : els.idleHint).scrollIntoView?.({block: "nearest"});
+        return true;
     }
 
     function handleTranslationModelChanged(msg) {
@@ -972,7 +1082,8 @@
             }
         }
 
-        var supported = TTS_SUPPORTED_LANGUAGES.has(appState.targetLanguage);
+        var supported = !appState.sourceOnly && TTS_SUPPORTED_LANGUAGES.has(appState.targetLanguage);
+        if (els.captionsOnlyDrawer) els.captionsOnlyDrawer.disabled = appState.sourceOnly;
         var langLabel = getLangLabel(appState.targetLanguage);
         var unsupportedTitle = "TTS not available for " + langLabel;
         var toggleTitle = supported
@@ -984,6 +1095,7 @@
         if (els.captionsOnlyIdle) els.captionsOnlyIdle.checked = appState.captionsOnly;
         if (els.captionsOnlyDrawer) els.captionsOnlyDrawer.checked = appState.captionsOnly;
 
+        if (appState.sourceOnly) toggleLabel = toggleTitle = "Source only. Spoken readback is off.";
         if (els.ttsToggleBtn) {
             els.ttsToggleBtn.disabled = !supported;
             els.ttsToggleBtn.title = toggleTitle;
@@ -1065,6 +1177,7 @@
             labels.listening = "Transcription failed";
             labels.session_ended = "Transcription failed · session ended";
         }
+        if (appState.pendingAction) labels.session_ended = appState.pendingAction.notice;
         els.statusLabel.textContent = appState.connectionState === "connected"
             ? (labels[s] || s)
             : (appState.connectionState === "ownership_blocked"
@@ -1087,8 +1200,10 @@
         [els.stopBtn, els.exportBtn, els.newSessionBtn, els.enableAudioBtn].forEach(function (button) {
             if (button) button.disabled = appState.ownershipBlocked;
         });
+        if (appState.pendingAction) els.newSessionBtn.disabled = true;
         if (appState.ownershipBlocked) {
             els.startBtn.disabled = true;
+            if (els.sourceOnlyStart) els.sourceOnlyStart.disabled = true;
             els.footerHints.textContent = "";
         }
     }
@@ -1143,7 +1258,8 @@
             const lang = appState.availableTargetLanguages.find(
                 function (l) { return l.code === appState.targetLanguage; }
             );
-            els.headerLang.textContent = lang ? lang.label : appState.targetLanguage;
+            els.headerLang.textContent = appState.sourceOnly ? "Source only" :
+                (lang ? lang.label : appState.targetLanguage);
             els.headerLang.classList.remove("hidden");
         } else {
             els.headerLang.classList.add("hidden");
@@ -1151,6 +1267,10 @@
     }
 
     function renderIdlePanel() {
+        if (appState.connectionState !== "connected" || appState.status !== "idle_ready" ||
+            appState.recoveryFailure !== null) {
+            appState.startFeedback = "";
+        }
         if (appState.status !== "idle_blocked" && appState.status !== "idle_ready") return;
 
         els.checklist.innerHTML = "";
@@ -1172,8 +1292,12 @@
             els.checklist.appendChild(row);
         }
 
-        els.startBtn.disabled = appState.connectionState !== "connected" ||
+        els.startBtn.disabled = !!appState.pendingAction || appState.connectionState !== "connected" ||
             appState.status !== "idle_ready" || appState.recoveryFailure !== null;
+        if (els.sourceOnlyOption && els.sourceOnlyStart) {
+            els.sourceOnlyOption.classList.toggle("hidden", !appState.supportsSourceOnly);
+            els.sourceOnlyStart.disabled = !appState.supportsSourceOnly || els.startBtn.disabled;
+        }
 
         if (appState.connectionState === "ownership_blocked") {
             els.idleHint.textContent = "Another page controls this session.";
@@ -1183,8 +1307,12 @@
             els.idleHint.textContent = "Resolve the failed recovery above to enable Start.";
         } else if (appState.status === "idle_blocked") {
             els.idleHint.textContent = "Resolve checklist blockers to enable Start.";
-        } else {
-            els.idleHint.textContent = "";
+        } else if (appState.pendingAction) {
+            if (els.idleHint.textContent !== appState.pendingAction.notice) {
+                els.idleHint.textContent = appState.pendingAction.notice;
+            }
+        } else if (els.idleHint.textContent !== appState.startFeedback) {
+            els.idleHint.textContent = appState.startFeedback;
         }
     }
 
@@ -1248,6 +1376,14 @@
             div.appendChild(tcDiv);
         }
 
+        if (entry.translationStatus === "source_only") {
+            const original = document.createElement("div");
+            original.className = "caption-source source-only";
+            original.textContent = entry.sourceText;
+            div.appendChild(original);
+            return div;
+        }
+
         const trans = document.createElement("div");
         trans.className = "caption-translated";
 
@@ -1288,7 +1424,7 @@
         replayBtn.setAttribute("aria-label", "Replay");
         replayBtn.dataset.seq = String(entry.seq);
         replayBtn.addEventListener("click", function () {
-            send({ type: "tts_replay", seq: entry.seq });
+            if (!appState.sourceOnly) send({ type: "tts_replay", seq: entry.seq });
         });
         div.appendChild(replayBtn);
 
@@ -1391,6 +1527,7 @@
         document.body.classList.toggle("source-hidden", !appState.sourceVisible);
 
         if (els.sourceToggle) {
+            els.sourceToggle.disabled = appState.sourceOnly;
             els.sourceToggle.classList.toggle("active", appState.sourceVisible);
         }
     }
@@ -1517,11 +1654,17 @@
         els.translationModelStatus.textContent = "Translation: " +
             (selected ? selected.label : appState.translationModel) +
             (selected && selected.enabled === false ? " (unavailable: " + (selected.reason || "unverified") + ")" : "");
+        if (appState.sourceOnly) {
+            els.translationModelStatus.textContent = "Source only. Translation and speech off. Transcription may incur charges.";
+            els.drawerModelHelp.textContent = "Start a new session to translate again.";
+        }
         els.translationModelStatus.classList.toggle("hidden",
             !["listening", "reconnecting", "stopping", "session_ended"].includes(appState.status));
         if (els.drawerModelSelect) {
-            els.drawerModelSelect.disabled = appState.status === "session_ended";
-            els.drawerThinkingSelect.disabled = appState.status === "session_ended";
+            els.drawerModelSelect.disabled = appState.sourceOnly || appState.status === "session_ended";
+            els.drawerThinkingSelect.disabled = els.drawerModelSelect.disabled;
+            if (els.drawerTargetSelect) els.drawerTargetSelect.disabled = !!appState.sourceOnly;
+            if (els.refreshDrawerModels) els.refreshDrawerModels.disabled = !!appState.sourceOnly;
         }
     }
 
@@ -1589,6 +1732,9 @@
     // ===== 3.6 Controls & Event Listeners =====
 
     function setupControls() {
+        els.idleHint.setAttribute("role", "status");
+        els.idleHint.setAttribute("aria-atomic", "true");
+        els.startBtn.setAttribute("aria-describedby", "idle-hint");
         els.captionTiming.addEventListener("change", function () {
             appState.captionProfileId = els.captionTiming.value;
             if (els.captionProfileRemember.checked) persistCaptionProfile();
@@ -1638,7 +1784,17 @@
             persistGlossary();
             renderGlossary();
         });
+        if (els.sourceOnlyStart) els.sourceOnlyStart.addEventListener("click", function () {
+            if (!appState.supportsSourceOnly || els.startBtn.disabled || appState.status !== "idle_ready") return;
+            els.sourceOnlyError.textContent = "";
+            send({ type: "start_source_only", target_language: appState.targetLanguage,
+                translation_model: appState.translationModel,
+                translation_reasoning_effort: appState.translationReasoningEffort,
+                tts_muted: true, caption_profile: appState.captionProfileId,
+                input_device: audioDevices ? audioDevices.input : "default" });
+        });
         els.startBtn.addEventListener("click", function () {
+            if (els.startBtn.disabled || appState.status !== "idle_ready") return;
             appState.recoverySuppressed = true;
             appState.recoveryNotice = null;
             startWithGlossary();
@@ -1661,7 +1817,7 @@
             } else {
                 appState.recoverySuppressed = true;
                 appState.recoveryNotice = null;
-                send({ type: "new_session", tts_muted: appState.captionsOnly });
+                send({ type: "new_session", tts_muted: appState.sourceOnly || appState.captionsOnly });
             }
         });
 
@@ -1683,6 +1839,7 @@
         });
 
         els.sourceToggle.addEventListener("click", function () {
+            if (appState.sourceOnly) return;
             appState.sourceVisible = !appState.sourceVisible;
             renderSourceVisibility();
         });
@@ -1691,6 +1848,7 @@
         els.drawerModelSelect.addEventListener("change", handleDrawerModelChange);
         els.drawerThinkingSelect.addEventListener("change", handleDrawerThinkingChange);
         els.idleModelSelect.addEventListener("change", function (e) {
+            clearStartFeedback();
             appState.translationModel = e.target.value;
             renderModelSelectors();
             if (!supportsHighReasoning(appState.translationModel)) {
@@ -1700,6 +1858,7 @@
             populateThinkingDropdowns();
         });
         els.idleThinkingSelect.addEventListener("change", function (e) {
+            clearStartFeedback();
             appState.translationReasoningEffort = e.target.value;
             els.drawerThinkingSelect.value = e.target.value;
         });
@@ -1726,7 +1885,7 @@
             appState.modalVisible = false;
             appState.recoverySuppressed = true;
             appState.recoveryNotice = null;
-            send({ type: "new_session", tts_muted: appState.captionsOnly });
+            send({ type: "new_session", tts_muted: appState.sourceOnly || appState.captionsOnly });
             resetSessionPreferences();
             render();
         });
@@ -1738,7 +1897,7 @@
         els.discardExportBtn.addEventListener("click", function () {
             appState.exportFailureModalVisible = false;
             appState.exportFailure = null;
-            send({ type: "new_session", tts_muted: appState.captionsOnly });
+            send({ type: "new_session", tts_muted: appState.sourceOnly || appState.captionsOnly });
         });
 
         els.retryRecoveryBtn.addEventListener("click", function () {
@@ -1750,10 +1909,12 @@
         });
 
         els.enableAudioBtn.addEventListener("click", function () {
+            if (appState.sourceOnly) return;
             if (!audioContext) {
                 getAudioContext();
             }
             audioContext.resume().then(function () {
+                if (appState.sourceOnly) return;
                 appState.ttsAudioUnlocked = true;
                 send({ type: "tts_audio_enabled" });
                 renderTtsControls();
@@ -1836,8 +1997,14 @@
             const s = appState.status;
 
             if (e.code === "Space") {
+                if (e.defaultPrevented || e.repeat || e.isComposing || e.altKey || e.ctrlKey ||
+                    e.metaKey || e.shiftKey || e.target.isContentEditable) return;
+                // Leave native activation (including both settings disclosures) alone.
+                for (let node = e.target; node; node = node.parentElement) {
+                    if (/^(SUMMARY|BUTTON|INPUT|SELECT|OPTION|TEXTAREA|LABEL|A)$/i.test(node.tagName)) return;
+                }
                 e.preventDefault();
-                if (s === "idle_ready" && appState.recoveryFailure === null) {
+                if (s === "idle_ready" && appState.recoveryFailure === null && !els.startBtn.disabled) {
                     appState.recoverySuppressed = true;
                     appState.recoveryNotice = null;
                     startWithGlossary();
@@ -1908,7 +2075,7 @@
     }
 
     function canOpenTerms() {
-        return !!terminologyState.sessionId && !termPending &&
+        return !appState.sourceOnly && !!terminologyState.sessionId && !termPending &&
             (appState.status === "listening" || appState.status === "reconnecting");
     }
 
@@ -2161,8 +2328,15 @@
         renderTermEditor();
     }
 
+    function clearStartFeedback() {
+        if (!appState.startFeedback) return;
+        appState.startFeedback = "";
+        renderIdlePanel();
+    }
+
     function startWithGlossary() {
         if (appState.connectionState !== "connected") return;
+        clearStartFeedback();
         let entries;
         try {
             entries = parseGlossaryText(els.glossaryTerms.value);
@@ -2280,6 +2454,7 @@
     }
 
     function setCaptionsOnlyPreference(enabled) {
+        if (appState.sourceOnly) return;
         appState.captionsOnly = enabled;
         appState.ttsMuted = enabled;
         try {
@@ -2296,6 +2471,7 @@
     }
 
     function toggleTtsMute() {
+        if (appState.sourceOnly) return;
         if (appState.captionsOnly) {
             setCaptionsOnlyPreference(false);
             return;
@@ -2312,7 +2488,7 @@
     function resetSessionPreferences() {
         appState.fontSize = DEFAULT_FONT_SIZE;
         appState.sourceVisible = true;
-        appState.ttsMuted = appState.captionsOnly;
+        appState.ttsMuted = appState.sourceOnly || appState.captionsOnly;
         appState.ttsSpeakingSeq = null;
         // Audio is scoped to this document/epoch.
         clearTtsPlaybackState();

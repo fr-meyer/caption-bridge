@@ -66,6 +66,7 @@ class SessionJournal:
     def record_segment_created(self, seg: Segment) -> None:
         self._write({
             "type": "segment_created",
+            **({"source_only": True} if seg.translation_status == "source_only" else {}),
             "seq": seg.seq,
             "source_text": seg.source_text,
             "segment_kind": seg.segment_kind,
@@ -233,13 +234,15 @@ def run_recovery(config: AppConfig) -> RecoveryResult:
                     translation_reasoning_effort=rec.get("translation_reasoning_effort"),
                     translation_max_tokens=rec.get("translation_max_tokens"),
                     translation_prompt_version=rec.get("translation_prompt_version"),
-                    translation_status="pending",
+                    translation_status="source_only" if rec.get("source_only") is True else "pending",
                 )
+                if seg.translation_status == "source_only":
+                    session.source_only = True
                 segments_by_seq[seg.seq] = seg
 
             elif rec_type == "translation_updated":
                 seg = segments_by_seq.get(rec["seq"])
-                if seg is not None:
+                if seg is not None and seg.translation_status != "source_only":
                     seg.translated_text = rec.get("translated_text")
                     seg.target_language = rec.get("target_language")
                     seg.translation_status = rec.get("translation_status", "pending")

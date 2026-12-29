@@ -123,6 +123,11 @@
             <small id="idle-audio-device-status" data-audio-device-status role="status"></small>
         </div>
         <button id="start-btn" class="start-btn" disabled>Start</button>
+        <div id="source-only-option" class="hidden">
+            <button id="start-source-only" class="btn-secondary" type="button" aria-describedby="source-only-note" disabled>Start source only</button>
+            <small id="source-only-note">No translation or spoken readback for this session. Transcription may still incur charges. Space starts normal translation.</small>
+            <span id="source-only-error" role="alert"></span>
+        </div>
         <div id="idle-hint" class="idle-hint">Resolve checklist blockers to enable Start.</div>
     </div>
 
