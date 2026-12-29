@@ -26,6 +26,11 @@ Account capability, alias resolution, terms and live performance still need
 independent verification. New IDs such as [GLM 5.4](https://docs.mistral.ai/models/zai-glm-5-4)
 stay disabled pending an execution policy review.
 
+The integrated candidate passed 85 Chromium browser cases locally. The
+[PR browser run](https://github.com/fr-meyer/caption-bridge/actions/runs/52453403324/job/162264702268)
+also passed for `f9b2349`. The browser setup errors recorded below refer to
+earlier standalone runs. Check the latest PR head before integration.
+
 ## 2026-11-24 source refresh
 
 The completed [provider evidence refresh](provider-evidence-20261124.md) supplies
@@ -60,7 +65,7 @@ Explicit refresh runs bounded public and account metadata in parallel with sibli
 
 Execution policies are application budgets, not provider capacity or verified live latency/cost. Large uses a bounded 20-second source timeout; existing other timeout policies remain. No undocumented high effort is sent for newly included families. Account reasoning capability is required for offered high settings. Observable reasoning-only/refusal, empty capped output, partial truncated output, ordinary empty output, timeout and provider errors have distinct fixed reasons. Internal reasoning is never extracted or retained. Echoed requested aliases are not claimed as resolved versions. Future dispatch rechecks eligibility without fallback; already dispatched work preserves its identity.
 
-## Executed verification
+## Historical standalone verification
 
 - Full provider-free Python source/regression run: **715 passed, 3 skipped, 22 subtests passed**; two warnings (existing malformed-export fixture and Starlette/httpx deprecation).
 - Expanded original 20-case backend matrix now covers 11 models × 5 response states: **55 passed** (included above).
@@ -68,7 +73,7 @@ Execution policies are application budgets, not provider capacity or verified li
 - Ruff over app, tests and browser_tests; JS syntax; git diff whitespace checks: passed.
 - Browser suite attempted: **67 setup errors**, no browser assertions executed. Both ambient/default and explicit channel attempts select unavailable system Chrome. The owned downloaded Chromium also lacks host runtime libraries (glib, NSS, X11, Cairo, Pango, ALSA and others). No prohibited system installation was performed. Four new catalogue Playwright cases are collected but not claimed passed.
 
-## Remaining external evidence
+## External evidence requested at the standalone checkpoint
 
 1. Dependency-backed browser execution on the existing hosted runner, with its supported browser runtime. Exact command after the existing locked dependency/browser setup:       uv run pytest browser_tests --browser chromium -q --tb=short
 

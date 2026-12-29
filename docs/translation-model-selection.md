@@ -2,9 +2,37 @@
 
 Caption Bridge uses Voxtral for live speech transcription and Mistral's chat API for text translation. The translation selector affects only text translation. Spoken readback remains on its separate TTS path.
 
-Mistral Medium (mistral-medium-latest) is the starting translation choice for new sessions in this draft while GLM live reliability remains unproved (issue #68). The selector also offers Mistral Small (mistral-small-latest) and Mistral-hosted Z.ai GLM 5.3 (zai-glm-5-3), labeled experimental preview. Selecting GLM shows a concise warning that captions may be missed or delayed. The selected model remains visible while listening, including after refresh. An operator-configured default, if different, is also listed. Availability depends on the account and Mistral's current model catalog. A model being listed does not establish better caption quality or low enough latency for live use.
+## Choose a model
 
-Choose a translation thinking level before Start, or change it in Settings. **Provider default** leaves the API reasoning setting unspecified. Small and Medium use a 200-output-token limit and 10-second request deadline; GLM uses a 4096-token limit and configurable 20-second request deadline after repeated thinking-only and timeout failures. **High reasoning (experimental)** sends Mistral's `reasoning_effort="high"`; it uses 1024 tokens for Small and Medium and 4096 for GLM. It can change cost, latency, and wording. A response with no answer text fails that caption without an automatic retry. A response ending with `finish_reason=length` and some answer text also fails without retry or spoken readback (`provider_output_limit`): fluent text can still be cut off before a qualification or negation. A token-limited quality repair cannot replace the original flagged caption. High is offered only for the three listed models; an unrecognized configured default uses Provider default.
+1. Select **Refresh model metadata (no inference)**. Caption Bridge checks the
+   public catalogue and the account's model list. A failed or stale check can
+   disable translation. Wait for the refresh interval before retrying.
+2. Select an enabled translation model. The configured startup choice still
+   defaults to `mistral-medium-latest`. This version disables deprecated
+   Medium and Codestral entries and keeps a saved selection visible.
+   No other model is selected automatically. A listed model may be unavailable.
+3. Use **Start** for translation. For a session without translation or speech,
+   use [Start source only](captions-only.md). Transcription can still incur
+   charges. The **Captions only** preference silences readback and keeps
+   translation enabled.
+
+See [catalogue evidence and request limits](translation-catalogue-source.md)
+for the registered IDs, aliases and model-specific policies. A model's
+availability does not establish its performance in a live session.
+
+## Thinking level and limits
+
+**Provider default** omits the reasoning setting. **High reasoning
+(experimental)** sends `reasoning_effort="high"` only when both the
+model policy and account metadata allow it. It can change cost, latency and
+wording. Small has a 200-token output limit at Provider default and 1,024
+at High. Large and GLM use a 4,096-token limit. Default request deadlines
+are 10 seconds for Small and 20 seconds for Large and GLM.
+
+An empty answer or one cut off by the output limit fails the caption without
+an automatic retry. Even fluent partial text can omit a qualification or
+negation. The app skips readback of truncated text and keeps the original
+flagged caption if a quality repair runs out of tokens.
 
 Mistral Vibe labels its highest control “Max” but maps it to `reasoning_effort="high"` on the Mistral backend. We label the API request value here, rather than claiming Mistral-hosted GLM has a separately verified native Max setting. See [Mistral Vibe's request mapping](https://github.com/mistralai/mistral-vibe/blob/7c19608af06f6c61d63f8f7a5c3430da73fba2ab/vibe/core/llm/backend/mistral.py#L257-L262). Two public-text High requests to Mistral-hosted GLM returned captions, but this does not establish that High improves translation quality or live-audio readability.
 
@@ -14,13 +42,13 @@ The private JSON transcript records each segment's source text, translated text,
 
 The -latest IDs are aliases and can point to a newer release later. A response model ID may itself still be an alias, so these records do not guarantee a pinned model build. For a controlled quality comparison, keep the source text, target language, glossary, prompt version, and model IDs alongside the observed latency and human quality judgment. The app does not currently run an automatic quality benchmark when switching models.
 
-No model or thinking choice is saved in browser storage. A fresh session starts from the server's configured default. The journal persists the session's model changes and per-segment metadata for interrupted-session recovery; old journals retain unknown model metadata rather than guessing.
+No model or thinking choice is saved in browser storage. An ordinary new session starts from the configured default. After a source-only session, New Session preserves the previous model and thinking choice for validation on the next Start. The journal persists the session's model changes and per-segment metadata for interrupted-session recovery; old journals retain unknown model metadata rather than guessing.
 
 References: [Mistral model lifecycle](https://docs.mistral.ai/inference/model-lifecycle), [GLM 5.3 model](https://docs.mistral.ai/models/zai-glm-5-3), [Mistral chat API](https://docs.mistral.ai/api).
 
-## Bounded public-text comparison
+## Historical bounded public-text comparison
 
-Run python -m scripts.compare_translation_models on GCP for an offline plan. It prepares one fixed Korean-English public caption with the production translation prompt for all three listed models and makes no provider calls by default.
+The offline plan from `python -m scripts.compare_translation_models` uses a fixed public Korean-English caption and a historical three-model set. It makes no provider calls by default. Its original model list and prices do not establish current eligibility or approved spending.
 
 The one-case runner requires --live, --key-stdin or a process environment key, --ledger, --prior-cost-upper-usd, and a budget allowance. Its --project-ceiling-usd defaults to $1 and must be set explicitly when a different total has been approved; --max-spend-usd defaults to $0.04. It sends at most three sequential Chat Completions requests with the same Provider-default output limits as the app: 200 tokens for Small and Medium, 4096 for GLM. The current plan's conservative upper bound is about $0.0498, so the default $0.04 added allowance fails closed; a live run requires a separately approved ceiling and explicit `--max-spend-usd 0.05`. There is no retry. It durably reserves a conservative upper bound before each request and will not replay an existing ledger. The private ledger contains the public source/output text, model IDs, reported token usage, latency, and automated quality signals. Keep it outside the repository with owner-only permissions. The CLI prints only counts, bounds, and static failure codes.
 
