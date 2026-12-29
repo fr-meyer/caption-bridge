@@ -634,7 +634,7 @@ async def _handle_tts_replay(
         _reject_native_output(outbound_queue, obs)
         return
     seq = msg.get("seq")
-    if not isinstance(seq, int):
+    if type(seq) is not int:
         _enqueue_outbound(
             outbound_queue,
             {"type": "error", "message": "tts_replay: 'seq' must be an integer"},
@@ -651,7 +651,7 @@ async def _handle_tts_replay(
         )
         return
 
-    if seg.translated_text is None or seg.translated_text == "":
+    if seg.translation_status != "done" or not (seg.translated_text or "").strip():
         _enqueue_outbound(
             outbound_queue,
             {"type": "error", "message": f"tts_replay: segment {seq} has no translation"},
@@ -681,6 +681,8 @@ async def _handle_tts_replay(
             {
                 "type": "tts_skipped",
                 "seq": seq,
+                "kind": "replay",
+                "audio_emitted": False,
                 "reason": "unsupported_language",
                 "tts_epoch": tts_epoch,
             },
@@ -688,22 +690,19 @@ async def _handle_tts_replay(
         )
         return
 
-    if manager._tts_dispatcher is None:
+    dispatcher = manager._tts_dispatcher
+    if (
+        dispatcher is None
+        or dispatcher._muted
+        or manager.session.status not in {"listening", "reconnecting", "session_ended"}
+    ):
+        _enqueue_outbound(
+            outbound_queue,
+            {"type": "error", "message": "tts_replay: spoken readback unavailable"},
+            obs,
+        )
         return
-
-    status = manager.session.status
-    muted = manager._tts_dispatcher._muted
-
-    if status == "session_ended":
-        if not muted:
-            manager._tts_dispatcher.enqueue_replay(seq, seg.translated_text, seg.target_language)
-    elif status in ("listening", "reconnecting"):
-        if not muted:
-            manager._tts_dispatcher.enqueue_replay(seq, seg.translated_text, seg.target_language)
-        else:
-            logger.debug("tts_replay ignored: muted while %s", status)
-    else:
-        logger.debug("tts_replay ignored: status %s", status)
+    dispatcher.enqueue_replay(seq, seg.translated_text, seg.target_language)
 
 
 async def _handle_set_target_language(

@@ -340,6 +340,7 @@ class TTSDispatcher:
                 "tts_skipped",
                 {
                     "seq": seq,
+                    "kind": "replay",
                     "reason": "unsupported_language",
                     "audio_emitted": False,
                     "tts_epoch": self._tts_epoch,
@@ -349,7 +350,7 @@ class TTSDispatcher:
 
         if len(self._pending_clips) >= 64:
             self._session_manager._emit("tts_skipped", {
-                "seq": seq, "reason": "browser_backlog_full", "audio_emitted": False,
+                "seq": seq, "kind": "replay", "reason": "browser_backlog_full", "audio_emitted": False,
                 "tts_epoch": self._tts_epoch,
             })
             return
@@ -628,7 +629,8 @@ class TTSDispatcher:
                     "tts_skipped",
                     {
                         "seq": job.seq,
-                "clip_id": job.clip_id,
+                        "clip_id": job.clip_id,
+                        "kind": job.kind,
                         "reason": "invalid_voice_config",
                         "audio_emitted": False,
                         "tts_epoch": job.tts_epoch,
@@ -716,7 +718,8 @@ class TTSDispatcher:
                     "tts_skipped",
                     {
                         "seq": job.seq,
-                "clip_id": job.clip_id,
+                        "clip_id": job.clip_id,
+                        "kind": job.kind,
                         "reason": "guardrail_violation",
                         "audio_emitted": chunk_index > 0,
                         "provider": "mistral",

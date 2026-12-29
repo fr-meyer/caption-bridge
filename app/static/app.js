@@ -239,6 +239,8 @@
                         // A retired Replay rejection must not restore a cleared session notice.
                         if (batch !== blobBatch && msg.type === "error" &&
                             typeof msg.message === "string" && msg.message.startsWith("tts_replay:")) return;
+                        if (batch !== blobBatch && msg.kind === "replay" &&
+                            (msg.type === "tts_error" || msg.type === "tts_skipped")) return;
                         handleMessage(msg);
                     } catch (_) { /* malformed JSON */ }
                 });
@@ -980,6 +982,14 @@
 
     function handleTtsError(msg) {
         if (msg.tts_epoch !== appState.currentTtsEpoch) return;
+        if (msg.kind === "replay" && els.replayNotice) {
+            if (msg.reason === "queue_full" || msg.reason === "browser_backlog_full") {
+                els.replayNotice.textContent = "Replay unavailable. The speech queue is full.";
+            } else if (msg.type === "tts_error" ||
+                       ["unsupported_language", "guardrail_violation", "invalid_voice_config"].includes(msg.reason)) {
+                els.replayNotice.textContent = "Replay unavailable. The caption could not be read aloud.";
+            }
+        }
         // Legacy never-emitted errors cannot refer to buffered audio for the same caption.
         if (msg.clip_id == null && msg.audio_emitted === false) return;
         getPcmPlayer().cancel(msg);
@@ -989,7 +999,6 @@
     }
 
     function handleTtsSkipped(msg) {
-        if (msg.clip_id == null && msg.audio_emitted === false) return;
         handleTtsError(msg);
     }
 

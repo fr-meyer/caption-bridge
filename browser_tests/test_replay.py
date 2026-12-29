@@ -142,3 +142,21 @@ def test_delayed_blob_callbacks_respect_snapshot_order_and_reset(client):
     }""", [snapshot, _caption(3)])
     expect(client.locator(".caption-source")).to_have_text(["Synthetic restored source."])
     expect(client.locator("#replay-notice")).to_be_empty()
+
+
+def test_replay_feedback_distinguishes_full_queue_and_skips_stale_or_live_events(client):
+    client.evaluate("msg => syntheticSockets[0].emit(msg)", _snapshot("restored"))
+    notice = client.locator("#replay-notice")
+    skipped = {
+        "type": "tts_skipped", "kind": "replay", "tts_epoch": 0,
+        "seq": 1, "reason": "browser_backlog_full", "audio_emitted": False,
+    }
+    for override in ({"kind": "live"}, {"tts_epoch": 99}, {"reason": "replay_superseded"}):
+        client.evaluate("msg => syntheticSockets[0].emit(msg)", {**skipped, **override})
+        expect(notice).to_be_empty()
+    client.evaluate("msg => syntheticSockets[0].emit(msg)", skipped)
+    expect(notice).to_have_text("Replay unavailable. The speech queue is full.")
+    client.evaluate("msg => syntheticSockets[0].emit(msg)", {
+        **skipped, "type": "tts_error", "reason": "provider_failure",
+    })
+    expect(notice).to_have_text("Replay unavailable. The caption could not be read aloud.")
