@@ -8,7 +8,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Literal
 
-_EXPORT_DIRECTORY_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}_\d{6}$")
+_EXPORT_DIRECTORY_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}_\d{6}(?:-cb(?!0000)\d{4})?$")
 _EXPECTED_EXPORT_FILES = frozenset({"transcript.json", "transcript.txt"})
 Category = Literal["export", "archived_journal"]
 

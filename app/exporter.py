@@ -19,8 +19,19 @@ def export_session(session: Session, config: AppConfig, recovery: bool = False) 
     """
     timestamp_str = datetime.now().strftime("%Y-%m-%d_%H%M%S")
     base = config.recovery_export_dir if recovery else config.export_dir
-    export_dir = Path(base) / timestamp_str
-    export_dir.mkdir(parents=True, exist_ok=True)
+    # Multiple journals can be recovered in one second. Reserve a new
+    # directory atomically even if two exporters are running concurrently.
+    Path(base).mkdir(parents=True, exist_ok=True)
+    for index in range(10000):
+        suffix = f"-cb{index:04d}" if index else ""
+        export_dir = Path(base) / (timestamp_str + suffix)
+        try:
+            export_dir.mkdir(mode=0o700)
+        except FileExistsError:
+            continue
+        break
+    else:
+        raise FileExistsError("No free transcript directory for this timestamp.")
 
     if recovery:
         for seg in session.segments:
@@ -101,7 +112,8 @@ def _compute_quality_summary(session: Session) -> dict:
 
     return {
         "total_segments": len(session.segments),
-        **({"source_only": len(session.segments)} if session.source_only else {}),
+        **({"source_only": sum(seg.translation_status == "source_only" for seg in session.segments)}
+           if session.source_only else {}),
         "done": sum(1 for seg in session.segments if seg.translation_status == "done"),
         "failed": sum(1 for seg in session.segments if seg.translation_status == "failed"),
         "timed_out": sum(

@@ -585,7 +585,10 @@ class SessionManager:
         if status == "listening" and self.session.started_at is None:
             self.session.started_at = _utcnow()
             if self._journal is not None:
-                self._journal.record_session_started()
+                if self.session.source_only:
+                    self._journal.record_session_started(source_only=True)
+                else:
+                    self._journal.record_session_started()
                 if self.session.caption_profile is not None:
                     self._journal.record_caption_profile(self.session.caption_profile)
                 if not self.session.source_only and self.session.translation_model is not None:
