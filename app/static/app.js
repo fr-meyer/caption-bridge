@@ -176,6 +176,7 @@
         els.speechBacklogStatus = $("speech-backlog-status");
         els.catchUpBtn = $("catch-up-btn");
         els.catchUpNotice = $("catch-up-notice");
+        els.replayNotice = $("replay-notice");
         els.captionsOnlyIdle = $("captions-only-idle");
         els.captionsOnlyDrawer = $("captions-only-drawer");
         els.buildIdentity = $("build-identity");
@@ -211,6 +212,7 @@
         ws.binaryType = "arraybuffer";
         const connection = ws;
         let connectionClosed = false;
+        let blobBatch = null;
 
         ws.onopen = function () {
             if (connectionClosed || connection !== ws) return;
@@ -225,23 +227,29 @@
         ws.onmessage = function (event) {
             if (connectionClosed || connection !== ws || appState.ownershipBlocked) return;
             if (event.data instanceof Blob) {
-                event.data.text().then(function (text) {
+                // Dispatch fallback Blobs in receipt order, including a snapshot and its next caption.
+                if (!blobBatch) blobBatch = { ready: Promise.resolve() };
+                const batch = blobBatch;
+                const decoded = event.data.text().catch(() => "");
+                batch.ready = batch.ready.then(() => decoded).then(function (text) {
                     if (connectionClosed || connection !== ws || appState.ownershipBlocked) return;
                     try {
-                        handleMessage(JSON.parse(text));
+                        const msg = JSON.parse(text);
+                        if (batch !== blobBatch && (msg.type === "caption" || msg.type === "session_snapshot")) return;
+                        // A retired Replay rejection must not restore a cleared session notice.
+                        if (batch !== blobBatch && msg.type === "error" &&
+                            typeof msg.message === "string" && msg.message.startsWith("tts_replay:")) return;
+                        handleMessage(msg);
                     } catch (_) { /* malformed JSON */ }
                 });
                 return;
             }
-            if (event.data instanceof ArrayBuffer) {
-                try {
-                    var text = new TextDecoder().decode(event.data);
-                    handleMessage(JSON.parse(text));
-                } catch (_) { /* malformed JSON */ }
-                return;
-            }
             try {
-                handleMessage(JSON.parse(event.data));
+                const text = event.data instanceof ArrayBuffer ? new TextDecoder().decode(event.data) : event.data;
+                const captions = appState.captions;
+                handleMessage(JSON.parse(text));
+                // Only an accepted synchronous snapshot retires pending caption callbacks.
+                if (captions !== appState.captions) blobBatch = null;
             } catch (_) { /* malformed JSON */ }
         };
 
@@ -482,6 +490,7 @@
         appState.ttsStreaming = msg.tts_streaming_playback === true;
         appState.ttsPendingCount = msg.tts_queue ? msg.tts_queue.pending_count : 0;
         if (els.catchUpNotice) els.catchUpNotice.textContent = "";
+        if (els.replayNotice) els.replayNotice.textContent = "";
         clearTtsPlaybackState(true);
 
         appState.checks = msg.checks || [];
@@ -654,6 +663,8 @@
     }
 
     function handleCaption(msg) {
+        if (appState.connectionState !== "connected" ||
+            !appState.connectionLifecycle || appState.connectionLifecycle.state !== "admitted") return;
         const entry = {
             seq: msg.seq,
             sourceText: msg.source_text,
@@ -667,8 +678,16 @@
             terminologyVersion: msg.terminology_version || 0,
             terminologyStatus: msg.terminology_status || "empty",
         };
-        appState.captions.unshift(entry);
-        prependCaptionEntry(entry);
+        // A snapshot can already show later translations while an earlier one is pending.
+        // Keep newest first and still acknowledge ordered delivery of an existing row.
+        const captions = appState.captions;
+        let index = 0;
+        while (index < captions.length && captions[index].seq > entry.seq) index++;
+        if (index === captions.length || captions[index].seq !== entry.seq) {
+            captions.splice(index, 0, entry);
+            prependCaptionEntry(entry, index);
+            if (appState.status === "session_ended") renderSummary();
+        }
         if (typeof entry.seq === "number") {
             send({ type: "render_ack", seq: entry.seq });
         }
@@ -746,6 +765,16 @@
 
     function handleError(msg) {
         console.error("Server error:", msg.message);
+
+        if (typeof msg.message === "string" && msg.message.startsWith("tts_replay:")) {
+            // Replay errors have no session ID. Do not change a row or the language selector.
+            if (els.replayNotice) {
+                els.replayNotice.textContent = msg.message.endsWith(" has no translation")
+                    ? "Replay unavailable. This caption has no translation."
+                    : "Replay unavailable. The server rejected the request.";
+            }
+            return;
+        }
 
         if (msg.message && /model|thinking/i.test(msg.message)) {
             populateModelDropdowns();
@@ -1032,8 +1061,16 @@
         return lang ? lang.label : code;
     }
 
+    function hasReplayTranslation(entry) {
+        return entry && entry.translationStatus === "done" &&
+            typeof entry.translatedText === "string" && entry.translatedText.trim() !== "";
+    }
+
     function renderReplayButtons() {
         if (!els.captionLog) return;
+        var connected = !appState.ownershipBlocked && appState.connectionState === "connected" &&
+            ws && ws.readyState === WebSocket.OPEN;
+        if (!connected && els.replayNotice) els.replayNotice.textContent = "";
         var buttons = els.captionLog.querySelectorAll(".replay-btn");
         var s = appState.status;
         for (var i = 0; i < buttons.length; i++) {
@@ -1041,21 +1078,23 @@
             var ds = replayBtn.getAttribute("data-seq");
             var seq = ds == null ? null : parseInt(ds, 10);
             var entry = appState.captions.find(function (c) { return c.seq === seq; });
-            var targetLanguage = entry ? entry.targetLanguage : "";
-            var supported = TTS_SUPPORTED_LANGUAGES.has(targetLanguage);
-            var langLabel = getLangLabel(targetLanguage);
-            var enabled;
-            if (s === "session_ended") {
-                enabled = supported && !appState.ttsMuted;
-            } else if (s === "listening" || s === "reconnecting") {
-                enabled = supported && !appState.ttsMuted;
-            } else {
-                enabled = false;
+            var reason = "";
+            if (!hasReplayTranslation(entry)) {
+                reason = entry && entry.translationStatus === "pending" ? "Translation pending" : "Translation unavailable";
+            } else if (!connected) {
+                reason = "Not connected";
+            } else if (s !== "listening" && s !== "reconnecting" && s !== "session_ended") {
+                reason = "Session inactive";
+            } else if (!entry.targetLanguage) {
+                reason = "No target language";
+            } else if (!TTS_SUPPORTED_LANGUAGES.has(entry.targetLanguage)) {
+                reason = "TTS not available for " + getLangLabel(entry.targetLanguage);
+            } else if (appState.ttsMuted) {
+                reason = "Muted";
             }
-            replayBtn.disabled = !enabled;
-            replayBtn.title = enabled
-                ? "Replay"
-                : (supported ? "Muted" : "TTS not available for " + langLabel);
+            replayBtn.disabled = !!reason;
+            replayBtn.title = reason || "Replay";
+            replayBtn.setAttribute("aria-label", reason ? "Replay unavailable. " + reason : "Replay");
         }
     }
 
@@ -1387,13 +1426,10 @@
         const trans = document.createElement("div");
         trans.className = "caption-translated";
 
-        if (
-            entry.translatedText == null ||
-            entry.translationStatus === "pending" ||
-            entry.translationStatus === "timed_out" ||
-            entry.translationStatus === "failed"
-        ) {
-            trans.textContent = "translation unavailable" + (entry.failureReason ? ": " + entry.failureReason : "");
+        if (!hasReplayTranslation(entry)) {
+            const reason = entry.translationStatus === "pending" ? "Translation pending" : "Translation unavailable";
+            trans.textContent = reason + (entry.failureReason ? " (" + entry.failureReason + ")" : "") +
+                ". Replay unavailable.";
             trans.classList.add("translation-unavailable");
         } else {
             trans.textContent = entry.translatedText;
@@ -1424,16 +1460,18 @@
         replayBtn.setAttribute("aria-label", "Replay");
         replayBtn.dataset.seq = String(entry.seq);
         replayBtn.addEventListener("click", function () {
-            if (!appState.sourceOnly) send({ type: "tts_replay", seq: entry.seq });
+            if (appState.sourceOnly || replayBtn.disabled) return;
+            if (els.replayNotice) els.replayNotice.textContent = "";
+            send({ type: "tts_replay", seq: entry.seq });
         });
         div.appendChild(replayBtn);
 
         return div;
     }
 
-    function prependCaptionEntry(entry) {
+    function prependCaptionEntry(entry, index) {
         const node = buildCaptionEntry(entry);
-        els.captionLog.insertBefore(node, els.captionLog.firstChild);
+        els.captionLog.insertBefore(node, els.captionLog.children[index] || null);
         renderReplayButtons();
         renderSpeakingHighlight();
     }

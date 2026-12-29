@@ -1,0 +1,144 @@
+"""Exercise real caption controls with synthetic WebSocket frames and no playback."""
+
+import pytest
+from playwright.sync_api import expect
+
+from browser_tests.conftest import _segment, _snapshot
+from browser_tests.test_connection_status import SOCKET
+
+pytestmark = pytest.mark.browser
+
+
+@pytest.fixture
+def client(page, browser_harness):
+    page.add_init_script(SOCKET)
+    page.add_init_script("""
+        navigator.mediaDevices.enumerateDevices = async () => [];
+        navigator.mediaDevices.getUserMedia = () => { throw Error("No capture"); };
+        window.AudioContext = function () { throw Error("No playback"); };
+    """)
+    page.goto(browser_harness.url, wait_until="domcontentloaded")
+    page.evaluate("syntheticSockets[0].open()")
+    return page
+
+
+def _caption(seq, status="done", translation="Translated"):
+    return {
+        "type": "caption",
+        **_segment(seq, source=f"Source {seq}", translated=translation, status=status),
+    }
+
+
+def test_restored_caption_survives_ordered_delivery_with_one_replay(client):
+    snapshot = _snapshot("restored")
+    snapshot["segments"].extend([
+        _caption(2, "pending", None),
+        _caption(3, translation="Original"),
+    ])
+    client.evaluate("msg => syntheticSockets[0].emit(msg)", snapshot)
+    third = client.locator('.replay-btn[data-seq="3"]')
+    expect(third).to_be_enabled()
+    client.evaluate("syntheticSockets[0].close()")
+    expect(third).to_be_disabled()
+    client.wait_for_function("syntheticSockets.length === 2")
+    client.evaluate("syntheticSockets[1].open()")
+    client.evaluate("msg => syntheticSockets[1].emit(msg)", _caption(9))
+    expect(third).to_be_disabled()
+    client.evaluate("msg => syntheticSockets[1].emit(msg)", snapshot)
+    expect(third).to_be_enabled()
+    third.focus()
+    client.evaluate("msg => syntheticSockets[0].emit(msg)", _caption(10))
+    for msg in (_caption(2), _caption(3, translation="Stale"), _caption(4)):
+        client.evaluate("msg => syntheticSockets[1].emit(msg)", msg)
+    expect(client.locator(".caption-source")).to_have_text([
+        "Source 4", "Source 3", "Source 2", "Synthetic restored source.",
+    ])
+    expect(client.locator('[data-seq="3"] .caption-translated')).to_have_text("Original")
+    expect(third).to_be_focused()
+    third.click()
+    assert client.evaluate("sentCommands.filter(m=>m.type==='tts_replay')") == [
+        {"type": "tts_replay", "seq": 3},
+    ]
+    assert client.evaluate("sentCommands.filter(m=>m.type==='render_ack').map(m=>m.seq)") == [
+        2, 3, 4,
+    ]
+
+
+def test_replay_requires_a_completed_translation_and_announces_rejection(client):
+    client.evaluate("msg => syntheticSockets[0].emit(msg)", _snapshot("restored"))
+    for seq, (status, text) in enumerate([
+        ("pending", None), ("failed", "Stale"), ("timed_out", None),
+        ("done", "  "), ("done", None),
+    ], 2):
+        client.evaluate("msg => syntheticSockets[0].emit(msg)", _caption(seq, status, text))
+        button = client.locator(f'.replay-btn[data-seq="{seq}"]')
+        expect(button).to_be_disabled()
+        reason = "Translation pending" if status == "pending" else "Translation unavailable"
+        expect(button).to_have_accessible_name(f"Replay unavailable. {reason}")
+        expect(client.locator(f'[data-seq="{seq}"] .caption-translated')).to_contain_text(
+            "Replay unavailable."
+        )
+        button.dispatch_event("click")
+    assert client.evaluate("sentCommands.filter(m=>m.type==='tts_replay')") == []
+    eligible = client.locator('.replay-btn[data-seq="1"]')
+    eligible.click()
+    client.evaluate("""syntheticSockets[0].emit({
+        type: "error", message: "tts_replay: segment 1 has no translation"
+    })""")
+    notice = client.locator('[role="status"][aria-live="polite"] #replay-notice')
+    expect(notice).to_be_visible()
+    expect(notice).to_have_text("Replay unavailable. This caption has no translation.")
+    eligible.click()
+    expect(notice).to_be_empty()
+    client.evaluate("""syntheticSockets[0].emit({
+        type: "error", message: "tts_replay: segment 1 has no target language"
+    })""")
+    expect(notice).to_have_text("Replay unavailable. The server rejected the request.")
+    client.evaluate("msg => syntheticSockets[0].emit(msg)", _snapshot("idle_ready"))
+    expect(notice).to_be_empty()
+
+
+def test_delayed_blob_callbacks_respect_snapshot_order_and_reset(client):
+    snapshot = _snapshot("restored")
+    client.evaluate("""([snapshot, caption]) => {
+        const socket = syntheticSockets[0];
+        const deferred = new Blob();
+        deferred.text = () => new Promise(resolve => {
+            window.finishSnapshot = () => resolve(JSON.stringify(snapshot));
+        });
+        socket.onmessage({data: deferred});
+        socket.onmessage({data: new Blob([JSON.stringify(caption)])});
+    }""", [snapshot, _caption(2)])
+    client.evaluate("finishSnapshot()")
+    expect(client.locator(".caption-source")).to_have_text([
+        "Source 2", "Synthetic restored source.",
+    ])
+    client.evaluate("""async ([snapshot, caption]) => {
+        const socket = syntheticSockets[0];
+        const deferred = new Blob();
+        let finish;
+        deferred.text = () => new Promise(resolve => { finish = resolve; });
+        socket.onmessage({data: deferred});
+        socket.onmessage({data: new Blob([JSON.stringify({
+            type: "error", message: "tts_replay: segment 2 not found"
+        })])});
+        // Use a later, unrelated error to prove this batch finished processing.
+        const log = console.error;
+        const drained = new Promise(resolve => {
+            console.error = (...args) => {
+                if (args.includes("Synthetic barrier")) resolve();
+                else log(...args);
+            };
+        });
+        socket.onmessage({data: new Blob([JSON.stringify({
+            type: "error", message: "Synthetic barrier"
+        })])});
+        socket.onmessage({data: new TextEncoder().encode(JSON.stringify(snapshot)).buffer});
+        finish(JSON.stringify(caption));
+        await Promise.race([drained, new Promise((_, reject) =>
+            setTimeout(() => reject(Error("Batch did not drain")), 2000)
+        )]);
+        console.error = log;
+    }""", [snapshot, _caption(3)])
+    expect(client.locator(".caption-source")).to_have_text(["Synthetic restored source."])
+    expect(client.locator("#replay-notice")).to_be_empty()
