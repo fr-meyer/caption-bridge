@@ -368,3 +368,26 @@ def test_structured_card_requires_one_route_bound_header(mutation):
         model["modelIds"].extend(str(i) for i in range(4096))
     with pytest.raises(ValueError):
         verify_current_card(URL, encode(records), EXPECTED)
+
+
+@pytest.mark.parametrize("key,conflict", [("status", "retired"), ("modelIds", ["replacement"])])
+def test_structured_card_rejects_duplicate_fields(key, conflict):
+    records, _, _ = structured_records()
+    # Encode a duplicate before the otherwise valid current declaration.
+    body = json.dumps(records["24"])
+    field = json.dumps(key) + ": "
+    assert body.count(field) == 1
+    duplicate = body.replace(field, field + json.dumps(conflict) + ", " + field)
+    html = encode(records).replace(json.dumps(body)[1:-1], json.dumps(duplicate)[1:-1])
+    with pytest.raises(ValueError, match="Duplicate JSON field"):
+        verify_current_card(URL, html, EXPECTED)
+
+
+@pytest.mark.parametrize("slot", ["page", "header"])
+@pytest.mark.parametrize("invalid", ["nav", "$L", "$Lxx", "$L24:props:model", None])
+def test_structured_card_requires_bound_component_types(slot, invalid):
+    records, _, _ = structured_records()
+    node = records["e"] if slot == "page" else records["24"][3]["children"][0]
+    node[1] = invalid
+    with pytest.raises(ValueError):
+        verify_current_card(URL, encode(records), EXPECTED)

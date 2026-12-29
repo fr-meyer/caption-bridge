@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from html.parser import HTMLParser
 
 import httpx
@@ -57,6 +58,17 @@ def parse_lifecycle(html):
     return parser.statuses.pop()
 
 
+def _unique_fields(pairs):
+    record = dict(pairs)
+    if len(record) != len(pairs):
+        raise ValueError("Duplicate JSON field in current-card evidence")
+    return record
+
+
+def _lazy_id(value):
+    return isinstance(value, str) and re.fullmatch(r"\$L[0-9a-f]+", value) is not None
+
+
 class _FlightScripts(HTMLParser):
     def __init__(self):
         super().__init__()
@@ -79,7 +91,7 @@ class _FlightScripts(HTMLParser):
             text = "".join(self.buffer)
             prefix = "self.__next_f.push("
             if text.startswith(prefix):
-                payload = json.loads(text[len(prefix):-1])
+                payload = json.loads(text[len(prefix):-1], object_pairs_hook=_unique_fields)
                 if isinstance(payload, list) and len(payload) == 2 and payload[0] == 1:
                     if not isinstance(payload[1], str):
                         raise ValueError("Malformed Flight stream")
@@ -151,9 +163,9 @@ def _structured_card(tree, records, slug, card, expected, budget):
     props = tree[3]
     sidebar = props.get("sidebar")
     children = props.get("children")
-    if not (isinstance(sidebar, dict) and sidebar.get("path") == path and
+    if not (_lazy_id(tree[1]) and isinstance(sidebar, dict) and sidebar.get("path") == path and
             isinstance(children, list) and children and
-            isinstance(children[0], str) and children[0].startswith("$L")):
+            _lazy_id(children[0])):
         raise ValueError("Unbound current-card content")
     content = records.get(children[0][2:])
     if not (isinstance(content, list) and len(content) == 4 and
@@ -163,7 +175,7 @@ def _structured_card(tree, records, slug, card, expected, budget):
         raise ValueError("Unrecognized current-card content")
     rows = content[3].get("children")
     if not (isinstance(rows, list) and rows and rows[0] is card and
-            isinstance(card[1], str) and card[1].startswith("$L")):
+            _lazy_id(card[1])):
         raise ValueError("Unbound current-card model")
     header = card[3]
     model = header["model"]
@@ -209,7 +221,7 @@ def verify_current_card(url, html, expected):
             if body.startswith(("[", "{")):
                 if key in records:
                     raise ValueError("Ambiguous Flight record")
-                records[key] = json.loads(body)
+                records[key] = json.loads(body, object_pairs_hook=_unique_fields)
     root = records.get("0", {})
     slug = url.removeprefix("https://docs.mistral.ai/models/")
     if "/" in slug or root.get("c") != ["", "en", "models", slug]:
@@ -233,7 +245,7 @@ def verify_current_card(url, html, expected):
             raise ValueError("Ambiguous current-card route")
         route = children[0]
     page = route["d"]["r"][3]["children"][0]
-    if not isinstance(page, str) or not page.startswith("$L"):
+    if not _lazy_id(page):
         raise ValueError("Unbound current-card page")
     tree = records.get(page[2:])
     page_nodes = list(_nodes(tree, records, budget=budget))
