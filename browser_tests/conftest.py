@@ -54,6 +54,8 @@ def _snapshot(scenario: str) -> dict[str, Any]:
     ))
     snapshot: dict[str, Any] = {
         "type": "session_snapshot",
+        "session_id": "synthetic-session",
+        "source_only": False,
         "connection_lifecycle": {
             "connection_id": "conn-000001", "state": "admitted", "reason": "owner_admitted",
         },
@@ -168,6 +170,7 @@ class BrowserHarness:
     scenario: str = "idle_ready"
     messages: list[dict[str, Any]] = field(default_factory=list)
     connections: int = 0
+    generation: int = 0
     _settings: dict[str, Any] = field(default_factory=dict)
     _lock: threading.Lock = field(default_factory=threading.Lock)
 
@@ -177,14 +180,17 @@ class BrowserHarness:
             self.scenario = scenario
             self.messages.clear()
             self.connections = 0
+            self.generation = 0
             self._settings.clear()
 
     def reset_session_snapshot(self) -> dict[str, Any]:
         with self._lock:
             self._settings.clear()
+            self.generation += 1
+            self._settings["session_id"] = f"synthetic-session-{self.generation}"
             if self.scenario != "model_override":
                 self.scenario = "idle_ready"
-            return _snapshot(self.scenario)
+            return {**_snapshot(self.scenario), **self._settings}
 
     def on_connect(self) -> tuple[dict[str, Any], list[dict[str, Any]]]:
         with self._lock:
