@@ -21,7 +21,7 @@ logger = logging.getLogger(__name__)
 
 _POST_HANDSHAKE_HEALTH_TIMEOUT_S = 2.0
 _RECOVERABLE_CLOSE_CODES = frozenset({1001, 1006, 1011, 1012, 1013})
-_PERMANENT_HTTP_STATUSES = frozenset({400, 401, 403, 404, 405, 409, 422})
+_PERMANENT_HTTP_STATUSES = frozenset({400, 401, 402, 403, 404, 405, 409, 422})
 
 
 @dataclass(frozen=True)
@@ -100,6 +100,10 @@ def classify_reconnect_failure(exc: Exception) -> ReconnectFailureInfo:
 def _classify_direct_failure(exc: BaseException) -> ReconnectFailureInfo:
     close_code = _extract_close_code(exc)
     status_code = _coerce_int(getattr(exc, "status_code", None))
+    if status_code is None:
+        # websockets.InvalidStatus carries the rejected handshake's HTTP response.
+        response = getattr(exc, "response", None)
+        status_code = _coerce_int(getattr(response, "status_code", None))
     if status_code is not None and not 100 <= status_code <= 599:
         status_code = None
 

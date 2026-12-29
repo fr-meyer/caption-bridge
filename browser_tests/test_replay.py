@@ -188,6 +188,32 @@ def test_replay_feedback_distinguishes_full_queue_and_skips_stale_or_live_events
     expect(notice).to_have_text("Replay unavailable. The caption could not be read aloud.")
 
 
+@pytest.mark.parametrize("kind,feature", [("live", "Live speech"), ("replay", "Replay")])
+def test_speech_billing_notice_survives_queue_update_and_retires_failed_clip(client, kind, feature):
+    emit = "msg => syntheticSockets[0].emit(msg)"
+    client.evaluate(emit, _snapshot("restored"))
+    clip = {"kind": kind, "seq": 1, "clip_id": 23, "tts_epoch": 0}
+    failure = {
+        **clip, "type": "tts_error", "reason": "provider_failure",
+        "status_code": 402, "audio_emitted": False,
+    }
+    notice = client.locator('[role="status"][aria-live="polite"] #replay-notice')
+    client.evaluate(emit, {**failure, "tts_epoch": 99})
+    expect(notice).to_be_empty()
+    client.evaluate(emit, {**clip, "type": "tts_speaking"})
+    client.evaluate(emit, failure)
+    client.evaluate(emit, {"type": "tts_queue", "tts_epoch": 0, "pending_count": 0})
+    expect(notice).to_be_visible()
+    expect(notice).to_have_text(
+        f"{feature} unavailable (HTTP 402). Check your Mistral API billing before retrying."
+    )
+    expect(client.locator(".replay-btn")).to_be_enabled()
+    client.evaluate(emit, {**clip, "type": "tts_audio", "data": "AAAAAA==", "is_last": True})
+    assert not client.evaluate("sentCommands.some(m => m.type === 'tts_chunk_received')")
+    client.evaluate(emit, _snapshot("idle_ready"))
+    expect(notice).to_be_empty()
+
+
 def test_replay_and_live_controls_follow_language_availability(client):
     snapshot = _snapshot("restored")
     snapshot["target_language"] = "de"

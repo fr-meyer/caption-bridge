@@ -14,7 +14,8 @@ ASR_REASONS_V5 = frozenset({
     "none", "initial_timeout", "provider_error", "transport_error", "send_failed",
     "closed_before_ready", "stream_done", "microphone_error", "user_stop", "invalid_audio", "input_finished",
 })
-ASR_REASONS = ASR_REASONS_V5 | {"settings_mismatch", "closed_before_done"}
+ASR_REASONS_V6 = ASR_REASONS_V5 | {"settings_mismatch", "closed_before_done"}
+ASR_REASONS = ASR_REASONS_V6 | {"provider_billing"}
 ASR_EVENT_TYPES = frozenset({
     "session_created", "session_updated", "text_delta", "done", "provider_error", "unknown", "other",
 })
@@ -226,7 +227,7 @@ class PipelineDiagnostics:
         }
 
 
-def validate_pipeline_snapshot(value: object, *, legacy_v5: bool = False) -> bool:
+def validate_pipeline_snapshot(value: object, *, legacy_v5: bool = False, persisted: bool = False) -> bool:
     keys = {"capture", "asr"} if legacy_v5 else {"capture", "asr", "protocol"}
     if not isinstance(value, dict) or set(value) != keys:
         return False
@@ -249,9 +250,10 @@ def validate_pipeline_snapshot(value: object, *, legacy_v5: bool = False) -> boo
         if (not isinstance(number, (int, float)) or isinstance(number, bool)
                 or not 0 <= number <= 1 or not math.isfinite(number)):
             return False
+    reasons = ASR_REASONS_V6 if persisted else ASR_REASONS
     if (not isinstance(asr["state"], str) or not isinstance(asr["reason"], str)
             or asr["state"] not in ASR_STATES
-            or asr["reason"] not in (ASR_REASONS_V5 if legacy_v5 else ASR_REASONS)):
+            or asr["reason"] not in (ASR_REASONS_V5 if legacy_v5 else reasons)):
         return False
     if not all(_count(asr[key]) for key in _ASR_KEYS - {"state", "reason", "event_types"}):
         return False

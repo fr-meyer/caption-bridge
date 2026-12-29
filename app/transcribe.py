@@ -255,7 +255,10 @@ async def transcribe(
                     break
                 timed_out |= isinstance(cause, TimeoutError)
                 cause = cause.__cause__
-            error = AsrStreamError("initial_timeout" if timed_out else "transport_error")
+            reason = "initial_timeout" if timed_out else "transport_error"
+            if classify_reconnect_failure(exc).status_code == 402:
+                reason = "provider_billing"
+            error = AsrStreamError(reason)
             error.__cause__ = exc
     finally:
         for task in tasks:

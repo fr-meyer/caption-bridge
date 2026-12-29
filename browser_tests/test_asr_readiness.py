@@ -149,3 +149,27 @@ def test_terminal_snapshot_clears_a_retry_notice_from_before_reconnection(page, 
     expect(page.locator("#asr-notice")).to_contain_text("retry manually", timeout=1000)
     expect(page.locator("#provider-notice")).to_have_class("provider-notice hidden")
     expect(page.locator(".caption-entry")).to_have_count(1)
+
+
+def test_billing_rejection_explains_recovery_after_reload(page, browser_harness):
+    snapshot = _snapshot("idle_ready")
+    snapshot.update(status="session_ended", started_at="2026-01-01T00:00:00Z",
+                    ended_at="2026-01-01T00:00:10Z",
+                    pipeline_diagnostics=diagnostics("failed", active=False, reason="provider_billing"))
+    sockets = []
+
+    def connect(route):
+        sockets.append(route)
+        route.send(json.dumps(snapshot))
+
+    page.route_web_socket("**/ws", connect)
+    page.goto(browser_harness.url)
+    expect(page.locator("#asr-notice")).to_contain_text("HTTP 402")
+    sockets[-1].send(json.dumps({"type": "provider_temporarily_unavailable",
+                                 "service": "transcription", "outcome": "permanent",
+                                 "status_code": 402, "attempts": 1}))
+    expect(page.locator("#provider-notice")).to_contain_text("billing")
+    page.reload()
+    expect(page.locator("#asr-notice")).to_contain_text("billing")
+    expect(page.locator("#asr-notice")).to_contain_text("Microphone capture stopped")
+    expect(page.locator("#asr-notice")).not_to_contain_text("reconnecting automatically")

@@ -945,6 +945,10 @@
             els.providerNoticeTitle.textContent = "Transcription recovered";
             els.providerNoticeDetail.textContent =
                 "Recovered after " + notice.attempts + " attempt(s).";
+        } else if (terminal && notice.status_code === 402) {
+            els.providerNoticeTitle.textContent = "Transcription unavailable (HTTP 402)";
+            els.providerNoticeDetail.textContent =
+                "Automatic retries stopped. Check the provider account’s billing and credits before starting a new session.";
         } else if (terminal) {
             els.providerNoticeTitle.textContent = "Transcription unavailable";
             els.providerNoticeDetail.textContent =
@@ -1065,7 +1069,10 @@
             renderTtsControls();
             renderReplayButtons();
         }
-        if (msg.kind === "replay" && els.replayNotice) {
+        if (msg.type === "tts_error" && msg.status_code === 402 && els.replayNotice) {
+            const feature = msg.kind === "replay" ? "Replay" : "Live speech";
+            els.replayNotice.textContent = feature + " unavailable (HTTP 402). Check your Mistral API billing before retrying.";
+        } else if (msg.kind === "replay" && els.replayNotice) {
             if (msg.reason === "queue_full" || msg.reason === "browser_backlog_full") {
                 els.replayNotice.textContent = "Replay unavailable. The speech queue is full.";
             } else if (msg.type === "tts_error" ||
@@ -1398,6 +1405,7 @@
             const reasons = {
                 initial_timeout: "Transcription did not become ready within the startup deadline.",
                 provider_error: "The transcription provider reported a failure.",
+                provider_billing: "Transcription declined (HTTP 402). Check the provider account’s billing and credits before retrying.",
                 transport_error: "The transcription connection failed.",
                 send_failed: "Sending audio to transcription failed.",
                 closed_before_ready: "The transcription connection closed before readiness.",

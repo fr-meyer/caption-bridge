@@ -302,3 +302,46 @@ def test_cancelled_old_run_cannot_log_its_outcome_under_a_new_run(caplog):
     cancelled = next(e for e in events if e["event"] == "cancelled")
     assert cancelled["run_id"] == old_run and cancelled["attempt_id"] == 0
     assert events[-1]["event"] == "stream_failure" and events[-1]["run_id"] == new_run
+
+
+@pytest.mark.parametrize("status", [400, 401, 402, 403, 404, 405, 409, 422, 429, 503])
+@pytest.mark.parametrize("nested", [True, False])
+def test_reconnect_classifies_http_rejection(status, nested):
+    rejection = RuntimeError("PRIVATE")
+    if nested:
+        rejection.response = SimpleNamespace(status_code=status, body="PRIVATE")
+    else:
+        rejection.status_code = status
+    error = AsrStreamError("transport_error")
+    error.__cause__ = RuntimeError("PRIVATE SDK response")
+    error.__cause__.__cause__ = rejection
+    info = classify_reconnect_failure(error)
+    assert info.status_code == status
+    assert info.recoverable == (status in {429, 503})
+    assert info.category == ("provider_transient" if info.recoverable else "provider_configuration")
+    assert "PRIVATE" not in repr(info)
+
+
+def test_billing_rejection_stops_first_reconnect_attempt(caplog):
+    sm = _FakeSessionManager()
+    manager = ReconnectionManager(sm, _config())
+    starts = []
+
+    async def start():
+        starts.append(True)
+        error = AsrStreamError("provider_billing")
+        error.__cause__ = RuntimeError("PRIVATE")
+        error.__cause__.response = SimpleNamespace(status_code=402, body="PRIVATE")
+        manager.signal_attempt_failed(error)
+
+    async def teardown():
+        pass
+
+    manager.start_pipeline, manager.teardown_pipeline = start, teardown
+    _run(manager._reconnect_loop(_CloseError(1012)))
+    assert len(starts) == 1
+    assert sm.session.status == "session_ended"
+    terminal = sm.events[-2]
+    assert terminal["outcome"] == "permanent" and terminal["attempts"] == 1
+    assert terminal["status_code"] == 402
+    assert "PRIVATE" not in caplog.text + repr(sm.events)

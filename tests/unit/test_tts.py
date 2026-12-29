@@ -4,6 +4,7 @@ import asyncio
 import time
 from types import SimpleNamespace
 
+import pytest
 from mistralai.client.errors import NoResponseError
 
 import app.tts as tts_module
@@ -203,14 +204,17 @@ def test_transport_failure_retries_then_recovers(monkeypatch) -> None:
     assert "sensitive transport detail" not in str(manager.events)
 
 
-def test_permanent_client_failure_is_not_retried() -> None:
-    dispatcher, manager, speech = _dispatcher([_ProviderError(400)])
+@pytest.mark.parametrize("status", [400, 402])
+def test_permanent_client_failure_is_not_retried(status) -> None:
+    dispatcher, manager, speech = _dispatcher([_ProviderError(status)])
 
     asyncio.run(dispatcher._synthesise(_job()))
 
     assert speech.calls == 1
     error = [event for event in manager.events if event["type"] == "tts_error"][-1]
     assert error["reason"] == "provider_failure"
+    assert error["status_code"] == status and error["attempts"] == 1
+    assert "sensitive provider detail" not in str(manager.events)
 
 
 def test_cancellation_interrupts_transient_retry_backoff(monkeypatch) -> None:

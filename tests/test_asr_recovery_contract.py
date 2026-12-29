@@ -20,7 +20,7 @@ def load_diagnostics():
     env = {"__name__": "asr_contract", "json": json, "logging": logging, "uuid": uuid,
            "datetime": datetime, "timezone": timezone}
     assignments = [node for node in pipeline.body if isinstance(node, ast.Assign)
-                   and any(isinstance(t, ast.Name) and t.id in {"ASR_REASONS_V5", "ASR_REASONS"}
+                   and any(isinstance(t, ast.Name) and t.id in {"ASR_REASONS_V5", "ASR_REASONS_V6", "ASR_REASONS"}
                            for t in node.targets)]
     nodes = assignments + [node for node in source.body
                            if isinstance(node, (ast.Assign, ast.FunctionDef, ast.ClassDef))]

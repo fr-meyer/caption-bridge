@@ -277,3 +277,14 @@ def test_failed_export_and_discard_are_recorded_without_error_text(
     asyncio.run(discarded.reset())
     discarded_path = Path(config.reliability_dir) / f"session-{discarded_id}.json"
     assert json_bytes.loads(discarded_path.read_bytes())["export"]["outcome"] == "discarded"
+
+
+def test_billing_reason_is_live_only_and_preserves_v6_history():
+    tracker = ReliabilityTracker()
+    tracker.pipeline.set_state("failed", "provider_billing")
+    record = tracker.build_session_record(_session())
+    assert record["pipeline"]["asr"]["reason"] == "provider_error"
+    assert validate_session_record(record)
+    assert tracker.pipeline.snapshot()["asr"]["reason"] == "provider_billing"
+    record["pipeline"]["asr"]["reason"] = "provider_billing"
+    assert not validate_session_record(record)
