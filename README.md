@@ -91,8 +91,9 @@ conda env create -f environment.yml
 conda activate caption-bridge
 ```
 
-This compatibility route supports Python 3.11–3.13, but resolves the conda
-environment independently. It is not the frozen, audited `uv.lock` runtime.
+This compatibility route supports Python 3.11–3.13 and resolves the conda
+environment independently. On Python 3.13 it uses pip for the same pinned
+`audioop-lts` backport as the locked runtime.
 Prefer the uv setup above for a reproducible release installation.
 
 ## Run

@@ -97,12 +97,19 @@ def test_conversion_remains_fail_closed_if_runtime_dependency_is_missing(monkeyp
 
 
 def test_audioop_backport_is_exactly_locked_only_after_stdlib_removal():
+    import yaml
+
     project = tomllib.loads((ROOT / "pyproject.toml").read_text())
     lock = tomllib.loads((ROOT / "uv.lock").read_text())
     dependency, = (Requirement(value) for value in project["project"]["dependencies"]
                    if Requirement(value).name == "audioop-lts")
     assert str(dependency.specifier) == "==0.2.2"
     assert dependency.marker is not None
+    conda = yaml.safe_load((ROOT / "environment.yml").read_text())["dependencies"]
+    assert "pip" in conda
+    conda_backport, = (Requirement(req) for entry in conda if isinstance(entry, dict)
+                       for req in entry.get("pip", []) if Requirement(req).name == "audioop-lts")
+    assert conda_backport == dependency
     for version, required in (("3.11", False), ("3.12", False), ("3.13", True), ("3.14", True)):
         assert dependency.marker.evaluate({"python_version": version}) is required
     package, = (value for value in lock["package"] if value["name"] == "audioop-lts")
