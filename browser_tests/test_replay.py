@@ -119,29 +119,24 @@ def test_delayed_blob_callbacks_respect_snapshot_order_and_reset(client):
         let finish;
         deferred.text = () => new Promise(resolve => { finish = resolve; });
         socket.onmessage({data: deferred});
-        socket.onmessage({data: new Blob([JSON.stringify({
+        const replay = new Blob();
+        replay.text = async () => JSON.stringify({
             type: "error", message: "tts_replay: segment 2 not found"
-        })])});
-        // Use a later, unrelated error to prove this batch finished processing.
-        const log = console.error;
-        const drained = new Promise(resolve => {
-            console.error = (...args) => {
-                if (args.includes("Synthetic barrier")) resolve();
-                else log(...args);
-            };
         });
-        socket.onmessage({data: new Blob([JSON.stringify({
-            type: "error", message: "Synthetic barrier"
-        })])});
+        socket.onmessage({data: replay});
+        const stale = new Blob();
+        stale.text = async () => JSON.stringify({
+            type: "status", status: "session_ended", source_only: true
+        });
+        socket.onmessage({data: stale});
         socket.onmessage({data: new TextEncoder().encode(JSON.stringify(snapshot)).buffer});
         finish(JSON.stringify(caption));
-        await Promise.race([drained, new Promise((_, reject) =>
-            setTimeout(() => reject(Error("Batch did not drain")), 2000)
-        )]);
-        console.error = log;
+        // Flush the resolved stale chain through the next browser task.
+        await new Promise(resolve => setTimeout(resolve, 0));
     }""", [snapshot, _caption(3)])
     expect(client.locator(".caption-source")).to_have_text(["Synthetic restored source."])
     expect(client.locator("#replay-notice")).to_be_empty()
+    expect(client.locator("#status-label")).to_have_text("Listening")
 
 
 def test_replay_feedback_distinguishes_full_queue_and_skips_stale_or_live_events(client):

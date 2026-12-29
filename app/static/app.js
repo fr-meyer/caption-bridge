@@ -38,6 +38,7 @@
         pipelineDiagnostics: null,
         checks: [],
         sessionId: null,
+        nextAction: null,
         pendingAction: null,
         startFeedback: "",
         sourcePartial: "",
@@ -235,12 +236,9 @@
                     if (connectionClosed || connection !== ws || appState.ownershipBlocked) return;
                     try {
                         const msg = JSON.parse(text);
-                        if (batch !== blobBatch && (msg.type === "caption" || msg.type === "session_snapshot")) return;
-                        // A retired Replay rejection must not restore a cleared session notice.
-                        if (batch !== blobBatch && msg.type === "error" &&
-                            typeof msg.message === "string" && msg.message.startsWith("tts_replay:")) return;
-                        if (batch !== blobBatch && msg.kind === "replay" &&
-                            (msg.type === "tts_error" || msg.type === "tts_skipped")) return;
+                        // An accepted synchronous snapshot supersedes every older frame,
+                        // including status, speech and session-action replies.
+                        if (batch !== blobBatch) return;
                         handleMessage(msg);
                     } catch (_) { /* malformed JSON */ }
                 });
@@ -300,10 +298,15 @@
         if ((starting || resetting) && appState.pendingAction) return;
         if (starting && (appState.status !== "idle_ready" || els.startBtn.disabled)) return;
         if (resetting && appState.status !== "session_ended") return;
+        if ((starting || resetting) && appState.nextAction && appState.sessionId) {
+            obj.session_id = appState.sessionId;
+            obj.action_id = appState.nextAction;
+        }
         ws.send(JSON.stringify(obj));
         if (!starting && !resetting) return;
 
         const action = { type: obj.type, model: obj.translation_model, socket: ws,
+            id: obj.action_id, effort: obj.translation_reasoning_effort,
             sessionId: appState.sessionId, notice: "Waiting for the server to confirm the session." };
         appState.pendingAction = action;
         appState.startFeedback = "";
@@ -311,6 +314,7 @@
         // A timeout cannot tell us whether the server acted. Never retry or unlock here.
         action.timer = setTimeout(function () {
             if (appState.pendingAction !== action) return;
+            if (action.id && action.socket === ws) send({ type: "check_session_action" });
             action.notice = "Session state is still unknown. Waiting to avoid a duplicate request.";
             render();
         }, 10000);
@@ -363,6 +367,7 @@
 
     function handleMessage(msg) {
         if (appState.sourceOnly && (msg.type === "translation_model_changed" ||
+            msg.type.startsWith("tts_") ||
             (msg.type === "caption" && msg.translation_status !== "source_only"))) return;
         switch (msg.type) {
             case "translation_catalogue":
@@ -373,6 +378,9 @@
                 break;
             case "input_devices":
                 if (audioDevices) audioDevices.inventory(msg);
+                break;
+            case "session_action":
+                handleSessionAction(msg);
                 break;
             case "session_snapshot":
                 handleSnapshot(msg);
@@ -454,8 +462,18 @@
         const pending = appState.pendingAction;
         const id = typeof msg.session_id === "string" && msg.session_id;
         if (pending && !id) return;
-        if (pending && ((pending.sessionId && id !== pending.sessionId) ||
-            (pending.type !== "new_session" && ["listening", "reconnecting", "session_ended"].includes(msg.status)))) {
+        const state = msg.session_action;
+        appState.nextAction = state?.next || null;
+        const last = state?.last;
+        const rejected = pending?.id && id === pending.sessionId && (
+            (matchesAction(pending, last) && last.outcome === "rejected") ||
+            state?.unused?.some(slot => slot.id === pending.id && slot.session_id === id)
+        );
+        const active = ["listening", "reconnecting", "session_ended"].includes(msg.status);
+        const resetConfirmed = pending?.type === "new_session" && pending.sessionId &&
+            id !== pending.sessionId && (!pending.id ||
+                (matchesAction(pending, last) && last.outcome === "accepted"));
+        if (pending && (rejected || resetConfirmed || (pending.type !== "new_session" && active))) {
             finishAction();
         }
         appState.sessionId = id || null;
@@ -469,7 +487,9 @@
         appState.supportsSourceOnly = typeof msg.source_only === "boolean";
         // A canceled startup can expose a provisional source flag to a new owner.
         const provisional = msg.source_only === true && ["idle_ready", "idle_blocked"].includes(msg.status);
-        if (provisional && !appState.pendingAction) {
+        const unresolved = last && last.session_id === id && last.outcome === "unknown" &&
+            (last.type === "new_session" || !active);
+        if ((provisional || unresolved) && !appState.pendingAction) {
             appState.pendingAction = { type: "unknown", sessionId: id, socket: null,
                 notice: "Session state is unknown. Waiting to avoid a duplicate request." };
         }
@@ -509,6 +529,11 @@
             (appState.availableTranslationModels[0] && appState.availableTranslationModels[0].id) ||
             "mistral-medium-latest";
         appState.translationReasoningEffort = msg.translation_reasoning_effort || "default";
+        if (rejected && pending.model) {
+            appState.translationModel = pending.model;
+            appState.translationReasoningEffort = pending.effort;
+            appState.startFeedback = "The session did not start. Check the settings before trying again.";
+        }
         appState.targetLanguage = msg.target_language || "en";
         confirmedTargetLanguage = appState.targetLanguage;
         restoreCaptionProfile(msg);
@@ -614,6 +639,7 @@
     function handleStatus(msg) {
         if (appState.connectionState !== "connected") return;
         const active = ["listening", "reconnecting", "session_ended"].includes(msg.status);
+        if (msg.next_action) appState.nextAction = msg.next_action;
         if (active && appState.pendingAction && appState.pendingAction.type !== "new_session") {
             finishAction();
             appState.sourceOnly = msg.source_only === true;
@@ -717,7 +743,29 @@
         }
     }
 
-    function handleIdleStartError(message) {
+    function matchesAction(action, last) {
+        return last && action.id === last.id && action.type === last.type &&
+            action.sessionId === last.session_id;
+    }
+
+    function handleSessionAction(msg) {
+        const action = appState.pendingAction;
+        const state = msg.session_action;
+        if (!action?.id || action.socket !== ws || !state?.next ||
+            msg.session_id !== action.sessionId || !matchesAction(action, state.last)) return;
+        appState.nextAction = state.next;
+        if (state.last.outcome === "rejected") {
+            handleIdleStartError(msg.message, true);
+        } else if (state.last.outcome === "accepted") {
+            // The status event may have been lost. Ask once for state, never resubmit.
+            send({ type: "check_session_action" });
+        } else {
+            action.notice = "Start could not be confirmed. Check the server before starting another session.";
+            render();
+        }
+    }
+
+    function handleIdleStartError(message, confirmed = false) {
         const action = appState.pendingAction;
         if (!action) {
             return /^Source only:/.test(message) ||
@@ -727,7 +775,15 @@
         // In particular, mute and Start can return the same native-output error.
         const ordinary = action.type === "start";
         const source = action.type === "start_source_only";
-        if (action.socket !== ws || (!ordinary && !source)) return true;
+        if (action.socket !== ws || (action.id && !confirmed)) return true;
+        if (!ordinary && !source) {
+            if (confirmed) {
+                finishAction();
+                render();
+                els.statusLabel.textContent = "New Session declined. Check your speech settings.";
+            }
+            return true;
+        }
         if (ordinary && message === "Choose a listed translation model.") {
             appState.startFeedback = "Cannot start. Translation model " + action.model +
                 " is unavailable. Choose an available model and try Start again.";
@@ -744,6 +800,10 @@
         } else if (["Cannot start: readiness checks not passing",
             "Cannot start: system is not ready (status: idle_blocked)", "Unsupported target language."].includes(message)) {
             appState.startFeedback = "Check readiness and your settings before trying Start again.";
+        } else if (confirmed) {
+            appState.startFeedback = message === "Native capture requires muted output."
+                ? "Turn on Captions only to mute speech before starting native capture."
+                : "Cannot start. Check microphone input, timing and terminology settings.";
         } else {
             action.notice = "Session state is unknown. Waiting to avoid a duplicate request.";
             renderIdlePanel();
@@ -1834,6 +1894,7 @@
         if (els.sourceOnlyStart) els.sourceOnlyStart.addEventListener("click", function () {
             if (!appState.supportsSourceOnly || els.startBtn.disabled || appState.status !== "idle_ready") return;
             els.sourceOnlyError.textContent = "";
+            activeGlossary = null;
             send({ type: "start_source_only", target_language: appState.targetLanguage,
                 translation_model: appState.translationModel,
                 translation_reasoning_effort: appState.translationReasoningEffort,

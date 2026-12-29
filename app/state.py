@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections import deque
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -223,6 +224,10 @@ class SessionManager:
     def __init__(self, config: AppConfig) -> None:
         self.config = config
         self.session = self._new_session()
+        # Coordination is process-local and deliberately excluded from transcripts.
+        self.action_lock = asyncio.Lock()
+        self.last_action: dict[str, str] | None = None
+        self.unused_actions: deque[dict[str, str]] = deque(maxlen=8)
         self.checks: list[ReadinessCheck] = []
         self.input_devices = None  # Runtime-only metadata; excluded from Session/journal/export.
         self.recovery_notice: RecoveryNotice | None = None
@@ -673,6 +678,8 @@ class SessionManager:
             self._write_reliability_record()
         previous = self.session
         self.session = self._new_session()
+        self.session.client_connected = previous.client_connected
+        self.unused_actions.clear()
         if previous.source_only:
             # Keep the dormant selection for the next explicit, validated Start.
             self.session.translation_model = previous.translation_model

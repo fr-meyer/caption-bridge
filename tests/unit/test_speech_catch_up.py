@@ -61,6 +61,7 @@ def test_catch_up_cancels_synthesis_queue_and_browser_pending_then_allows_replay
 
 def test_stale_catch_up_and_playback_ack_cannot_cancel_new_epoch(monkeypatch) -> None:
     dispatcher, manager, _ = _dispatcher([])
+    manager.session.source_only = False
     manager._tts_dispatcher = dispatcher
     manager.observe_tts_playback_complete = lambda seq: None
     monkeypatch.setattr(ws_mod, "manager", manager)

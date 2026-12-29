@@ -52,6 +52,7 @@ _CRITICAL_EVENT_TYPES = frozenset(
         "reconnect_cancelled",
         "recovered",
         "session_snapshot",
+        "session_action",
         "status",
         "asr_state",
         "finish_input_complete",
@@ -258,6 +259,11 @@ class _ClientConnection:
     connection_id: str
     closed: bool = False
     close_reason: str = "transport_closed"
+    action_number: int = 0
+
+    @property
+    def next_action(self) -> str:
+        return f"{self.connection_id}/{self.action_number}"
 
 
 _active_connection: _ClientConnection | None = None
@@ -283,6 +289,70 @@ def _lifecycle(connection: _ClientConnection, state: str, reason: str) -> dict[s
 
 def _owns_connection(connection: _ClientConnection) -> bool:
     return _active_connection is connection and not connection.closed
+
+
+def _action_state(connection: _ClientConnection) -> dict:
+    assert manager is not None
+    return {"next": connection.next_action, "last": manager.last_action,
+            "unused": list(manager.unused_actions)}
+
+
+async def _session_command(
+    connection: _ClientConnection, msg: dict, queue: asyncio.Queue, obs: _OutboundObsState,
+) -> None:
+    """Serialize effectful commands with the next owner's first snapshot.
+
+    A scoped slot is consumed before any effect. Only a validation rejection
+    can release an idle attempt. An exception after entry into startup cannot
+    prove that no capture or provider work occurred.
+    """
+    assert manager is not None
+    async with manager.action_lock:
+        if not _owns_connection(connection):
+            return
+        session = manager.session
+
+        def snapshot():
+            manager._emit("session_snapshot", manager.get_snapshot())
+
+        if msg["type"] == "check_session_action":
+            snapshot()
+            return
+        correlated = "action_id" in msg or "session_id" in msg
+        if correlated and (msg.get("session_id") != session.id or
+                           msg.get("action_id") != connection.next_action):
+            snapshot()
+            return
+        last = manager.last_action
+        if (last and last["session_id"] == session.id and last["outcome"] == "unknown"
+                and (last["type"] == "new_session" or not session.started_at)):
+            snapshot()
+            return
+
+        resetting = msg["type"] == "new_session"
+        started_before = session.started_at
+        action = {"id": connection.next_action, "session_id": session.id, "type": msg["type"]}
+        connection.action_number += 1
+        # Mark unknown first. Even cancellation during cleanup is fail-closed.
+        manager.last_action = {**action, "outcome": "unknown"}
+        try:
+            handler = _handle_new_session if resetting else _handle_start
+            rejection = await handler(msg, queue, obs)
+            if rejection:
+                manager.last_action = {**action, "outcome": "rejected"}
+        finally:
+            if (manager.session is not session or (
+                not resetting and started_before is None and session.started_at is not None
+            )):
+                manager.last_action = {**action, "outcome": "accepted"}
+        if manager.session is not session:
+            snapshot()
+        elif correlated:
+            _enqueue_outbound(queue, {
+                "type": "session_action", "session_id": session.id,
+                "session_action": _action_state(connection),
+                "message": rejection,
+            }, obs)
 
 
 async def websocket_endpoint(websocket: WebSocket) -> None:
@@ -383,21 +453,27 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
 
     def event_listener(event: dict[str, Any]) -> None:
         if _owns_connection(connection):
+            if event.get("type") == "status":
+                event = {**event, "next_action": connection.next_action}
             if event.get("type") == "session_snapshot":
-                event = {**event, "connection_lifecycle": {
+                event = {**event, "session_action": _action_state(connection), "connection_lifecycle": {
                     "connection_id": connection.connection_id,
                     "state": "admitted", "reason": "owner_admitted",
                 }}
             _enqueue_outbound(outbound_queue, event, obs)
 
     try:
-        manager.on_client_connect()
-        manager.subscribe(event_listener)
+        # A disconnected reader may still be unwinding its startup callback.
+        # Never publish its provisional mode or admit a second startup.
+        async with manager.action_lock:
+            manager.on_client_connect()
+            manager.subscribe(event_listener)
         lifecycle = _lifecycle(connection, "admitted", "owner_admitted")
         _enqueue_outbound(outbound_queue, {"type": "connection_lifecycle", **lifecycle}, obs)
         snapshot = manager.get_snapshot()
         _enqueue_outbound(
-            outbound_queue, {"type": "session_snapshot", **snapshot, "connection_lifecycle": lifecycle}, obs
+            outbound_queue, {"type": "session_snapshot", **snapshot, "connection_lifecycle": lifecycle,
+                             "session_action": _action_state(connection)}, obs
         )
 
         async def _refresh_models(*, renew=False) -> None:
@@ -458,8 +534,8 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                     logger.warning("Invalid WebSocket command type")
                     continue
 
-                if msg_type in {"start", "start_source_only"}:
-                    await _handle_start(msg, outbound_queue, obs)
+                if msg_type in {"start", "start_source_only", "new_session", "check_session_action"}:
+                    await _session_command(connection, msg, outbound_queue, obs)
                 elif msg_type == "refresh_translation_models":
                     if catalogue_task is None or catalogue_task.done():
                         catalogue_task = asyncio.create_task(_refresh_models())
@@ -479,8 +555,6 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                     await _handle_finish_input(outbound_queue, obs)
                 elif msg_type == "export":
                     _handle_export()
-                elif msg_type == "new_session":
-                    await _handle_new_session(msg, outbound_queue, obs)
                 elif msg_type == "retry_recovery":
                     await _handle_retry_recovery()
                 elif msg_type == "discard_recovery":
@@ -533,6 +607,11 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
         connection.closed = True
         manager.unsubscribe(event_listener)
         if _active_connection is connection:
+            # No more commands are admitted from this socket. Only the next
+            # *unused* slot can be retired as having had no effect.
+            manager.unused_actions.append({
+                "id": connection.next_action, "session_id": manager.session.id,
+            })
             if manager._tts_dispatcher is not None:
                 manager._tts_dispatcher.set_audio_unlocked(False)
             manager.on_client_disconnect()
@@ -602,7 +681,7 @@ async def _handle_tts_mute(
 
 def _handle_tts_catch_up(msg: dict) -> None:
     assert manager is not None
-    if _native_output_closed():
+    if manager.session.source_only or _native_output_closed():
         return
     dispatcher = manager._tts_dispatcher
     epoch = msg.get("tts_epoch")
@@ -711,6 +790,8 @@ async def _handle_set_target_language(
     obs: _OutboundObsState,
 ) -> None:
     assert manager is not None
+    if manager.session.source_only:
+        return
     language = msg.get("language")
     if language is None or not isinstance(language, str):
         _enqueue_outbound(
@@ -764,82 +845,50 @@ def _dormant_selection(msg: dict, owner: SessionManager) -> tuple[str, str]:
     return model, effort
 
 
+def _reject_action(msg, queue, obs, message: str) -> str:
+    if "action_id" not in msg:
+        _enqueue_outbound(queue, {"type": "error", "message": message}, obs)
+    return message
+
+
 async def _handle_start(
     msg: dict,
     outbound_queue: asyncio.Queue[tuple[dict[str, Any], float]],
     obs: _OutboundObsState,
-) -> None:
+) -> str | None:
     assert manager is not None
 
-    if manager.session.status != "idle_ready":
-        _enqueue_outbound(
-            outbound_queue,
-            {
-                "type": "error",
-                "message": f"Cannot start: system is not ready (status: {manager.session.status})",
-            },
-            obs,
-        )
-        return
+    def reject(message):
+        return _reject_action(msg, outbound_queue, obs, message)
 
-    all_ready = all(c.ready for c in manager.checks)
-    if not all_ready:
-        _enqueue_outbound(
-            outbound_queue,
-            {
-                "type": "error",
-                "message": "Cannot start: readiness checks not passing",
-            },
-            obs,
-        )
-        return
+    if manager.session.status != "idle_ready":
+        return reject(f"Cannot start: system is not ready (status: {manager.session.status})")
+    if not all(c.ready for c in manager.checks) or manager.recovery_state is not None:
+        return reject("Cannot start: readiness checks not passing")
 
     tts_muted = msg.get("tts_muted", False)
     if tts_muted is False and _native_output_closed():
-        _reject_native_output(outbound_queue, obs)
-        return
+        return reject("Native capture requires muted output.")
     if not isinstance(tts_muted, bool):
-        _enqueue_outbound(
-            outbound_queue,
-            {"type": "error", "message": "start: 'tts_muted' must be a boolean"},
-            obs,
-        )
-        return
+        return reject("start: 'tts_muted' must be a boolean")
 
     # Old servers ignore this distinct command instead of starting translation.
     source_only = msg.get("type") == "start_source_only"
     if source_only and start_pipeline is None:
-        _enqueue_outbound(outbound_queue, {
-            "type": "error", "message": "Source only: transcription is unavailable.",
-        }, obs)
-        return
+        return reject("Source only: transcription is unavailable.")
     if "source_only" in msg or (source_only and tts_muted is not True):
-        _enqueue_outbound(outbound_queue, {
-            "type": "error", "message": "Source only: use Start source only with speech muted.",
-        }, obs)
-        return
+        return reject("Source only: use Start source only with speech muted.")
+    if source_only and msg.get("glossary"):
+        return reject("Source only: terminology is unavailable.")
     target_language = msg.get("target_language")
-    if target_language is not None:
-        if not isinstance(target_language, str) or not is_valid_target_language(target_language):
-            _enqueue_outbound(
-                outbound_queue,
-                {
-                    "type": "error",
-                    "message": "Unsupported target language.",
-                },
-                obs,
-            )
-            return
+    if target_language is not None and (
+        not isinstance(target_language, str) or not is_valid_target_language(target_language)
+    ):
+        return reject("Unsupported target language.")
     language = target_language or manager.session.target_language
     try:
         glossary = parse_glossary(msg.get("glossary", []), language)
         profile = resolve_profile(msg.get("caption_profile", "current"), manager.config)
-    except ValueError as exc:
-        _enqueue_outbound(
-            outbound_queue, {"type": "error", "message": str(exc)}, obs
-        )
-        return
-    try:
         if source_only:
             model, effort = _dormant_selection(msg, manager)
         else:
@@ -850,18 +899,11 @@ async def _handle_start(
             effort = validate_reasoning_effort(
                 msg.get("translation_reasoning_effort", "default"), model
             )
-    except ValueError as exc:
-        _enqueue_outbound(
-            outbound_queue, {"type": "error", "message": str(exc)}, obs
-        )
-        return
-    if manager.input_devices is not None:
-        try:
+        if manager.input_devices is not None:
             manager.input_devices.choose(msg.get("input_device", "default"))
             manager.input_devices.capture_device()
-        except ValueError as exc:
-            _enqueue_outbound(outbound_queue, {"type": "error", "message": str(exc)}, obs)
-            return
+    except ValueError as exc:
+        return reject(str(exc))
     session = manager.session
     if source_only:
         # Restore only fields touched below if capture fails before listening.
@@ -916,6 +958,8 @@ async def _handle_start(
 def _handle_terminology(msg: dict, outbound_queue: asyncio.Queue, obs: _OutboundObsState) -> None:
     assert manager is not None
     try:
+        if manager.session.source_only:
+            raise ValueError("Start a new session before changing terminology.")
         terminology.change(manager, msg, undo=msg.get("type") == "undo_terminology")
     except ValueError as exc:
         _enqueue_outbound(outbound_queue, {
@@ -967,24 +1011,15 @@ async def _handle_new_session(
     msg: dict,
     outbound_queue: asyncio.Queue[tuple[dict[str, Any], float]],
     obs: _OutboundObsState,
-) -> None:
+) -> str | None:
     assert manager is not None
     tts_muted = msg.get("tts_muted", False)
     if tts_muted is False and _native_output_closed():
-        _reject_native_output(outbound_queue, obs)
-        return
+        return _reject_action(msg, outbound_queue, obs, "Native capture requires muted output.")
     if not isinstance(tts_muted, bool):
-        _enqueue_outbound(
-            outbound_queue,
-            {"type": "error", "message": "new_session: 'tts_muted' must be a boolean"},
-            obs,
-        )
-        return
-    if stop_pipeline is not None and manager.session.status in (
-        "listening",
-        "reconnecting",
-    ):
-        await stop_pipeline()
+        return _reject_action(msg, outbound_queue, obs, "new_session: 'tts_muted' must be a boolean")
+    if manager.session.status != "session_ended":
+        return _reject_action(msg, outbound_queue, obs, "Stop the session before creating a new one.")
     await manager.reset(emit_snapshot=False)
     if manager._tts_dispatcher is not None:
         manager._tts_dispatcher.set_muted(tts_muted)
@@ -992,7 +1027,6 @@ async def _handle_new_session(
     manager.set_journal(journal)
     if poller is not None:
         await poller.evaluate_now()
-    manager._emit("session_snapshot", manager.get_snapshot())
 
 
 async def _handle_retry_recovery() -> None:
