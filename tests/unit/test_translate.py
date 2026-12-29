@@ -101,5 +101,5 @@ def test_retry_logs_exclude_provider_details(monkeypatch, caplog) -> None:
     assert "sensitive retry provider body" not in caplog.text
     assert "error_type=RuntimeError" in caplog.text
     dispatcher._session_manager.mark_translation_failed.assert_called_once_with(
-        7, "session-1"
+        7, "session-1", reason="provider_error"
     )

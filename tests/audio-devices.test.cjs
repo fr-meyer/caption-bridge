@@ -96,6 +96,74 @@ const deferred = () => {
 };
 const flush = () => new Promise(resolve => setImmediate(resolve));
 
+test("mute precedes the sink request and unmute waits for the new inventory", async () => {
+    const {devices, calls, media, outputs} = fixture();
+    const inventory = deferred();
+    devices.options.beforeOutputChange = () => calls.push("mute");
+    media.enumerateDevices = () => inventory.promise;
+    const changing = devices.setOutput("synthetic-sink");
+    assert.equal(devices.outputBlocked, true);
+    await flush();
+    assert.deepEqual(calls, ["mute", "synthetic-sink"]);
+    assert.equal(devices.outputBlocked, true);
+    inventory.resolve(outputs);
+    await changing;
+    await flush();
+    assert.equal(devices.outputBlocked, false);
+});
+
+test("cancelled permission prompt stays muted without a fallback sink request", async () => {
+    const {devices, calls, media} = fixture();
+    devices.options.beforeOutputChange = () => calls.push("mute");
+    media.selectAudioOutput = async () => {
+        calls.push("permission");
+        throw Error("PRIVATE");
+    };
+    await devices.chooseOutput();
+    assert.deepEqual(calls, ["mute", "permission"]);
+    assert.equal(devices.output, "");
+    assert.match(devices.notice, /not granted/);
+});
+
+test("missing explicit sink blocks unmute until deliberate reselection", async () => {
+    const {devices, calls, media} = fixture();
+    await devices.setOutput("synthetic-sink");
+    media.enumerateDevices = async () => [];
+    await devices.refreshOutputs();
+    assert.equal(devices.outputBlocked, true);
+    assert.deepEqual(calls, ["synthetic-sink", "muted"]);
+    media.enumerateDevices = async () => [{kind:"audiooutput", deviceId:"synthetic-sink"}];
+    await devices.refreshOutputs();
+    assert.equal(devices.outputBlocked, true);
+    await devices.setOutput("");
+    assert.equal(devices.outputBlocked, false);
+    assert.equal(calls.at(-1), "");
+});
+
+test("unmodified default survives New Session without muting or opening an audio context", () => {
+    const {devices, calls} = fixture();
+    devices.options.beforeOutputChange = () => calls.push("mute");
+    devices.options.context = () => { calls.push("context"); return null; };
+    devices.snapshot({}, "listening", "first");
+    devices.snapshot({}, "idle_ready", "second");
+    assert.equal(devices.outputBusy, false);
+    assert.deepEqual(calls, []);
+});
+
+test("inventory failure holds an explicit output until the operator chooses a route", async () => {
+    const {devices, calls, media} = fixture();
+    await devices.setOutput("synthetic-sink");
+    media.enumerateDevices = async () => {throw Error("PRIVATE");};
+    await devices.refreshOutputs();
+    assert.equal(devices.outputBlocked, true);
+    assert.equal(devices.output, "synthetic-sink");
+    assert.equal(calls.at(-1), "muted");
+    assert.doesNotMatch(devices.notice, /PRIVATE/);
+    await devices.setOutput("");
+    assert.equal(devices.outputBlocked, false);
+    assert.equal(devices.output, "");
+});
+
 test("successful older sink stays truthful when the later New Session reset fails", async () => {
     const first = deferred();
     const context = {sinkId: "", async setSinkId(id) {

@@ -77,6 +77,8 @@
         ttsSpeakingSeq: null,
         currentTtsEpoch: 0,
         ttsMuted: false,
+        // Transient route safety is independent of the remembered Captions only preference.
+        outputMuted: false,
         ttsPendingCount: 0,
         ttsCatchUpPending: false,
         captionsOnly: false,
@@ -298,6 +300,7 @@
         if ((starting || resetting) && appState.pendingAction) return;
         if (starting && (appState.status !== "idle_ready" || els.startBtn.disabled)) return;
         if (resetting && appState.status !== "session_ended") return;
+        if (resetting && (appState.outputMuted || audioDevices?.output)) obj.tts_muted = true;
         if ((starting || resetting) && appState.nextAction && appState.sessionId) {
             obj.session_id = appState.sessionId;
             obj.action_id = appState.nextAction;
@@ -611,7 +614,7 @@
         }
         if (!keepPlayback) {
             send({ type: "tts_mute", muted: provisional || appState.ttsMuted });
-            if (appState.ttsAudioUnlocked && !appState.captionsOnly && !appState.sourceOnly && !provisional) {
+            if (appState.ttsAudioUnlocked && !appState.ttsMuted && !appState.sourceOnly && !provisional) {
                 send({ type: "tts_audio_enabled" });
             }
         }
@@ -1115,6 +1118,15 @@
         renderReplayButtons();
     }
 
+    function muteForOutputChange() {
+        if (appState.outputMuted) return;
+        appState.outputMuted = true;
+        appState.ttsMuted = true;
+        applyLocalTtsMuteEffects();
+        send({type: "tts_mute", muted: true});
+        renderTtsControls();
+    }
+
     function renderSpeakingHighlight() {
         if (!els.captionLog) return;
         var entries = els.captionLog.querySelectorAll(".caption-entry");
@@ -1198,8 +1210,12 @@
             }
         }
 
+        var blocked = !!audioDevices?.outputBlocked;
         var supported = !appState.sourceOnly && TTS_SUPPORTED_LANGUAGES.has(appState.targetLanguage);
-        if (els.captionsOnlyDrawer) els.captionsOnlyDrawer.disabled = appState.sourceOnly || !!appState.pendingAction;
+        if (els.captionsOnlyDrawer) els.captionsOnlyDrawer.disabled = appState.sourceOnly ||
+            !!appState.pendingAction || (blocked && appState.captionsOnly);
+        if (els.captionsOnlyIdle) els.captionsOnlyIdle.disabled = !!appState.pendingAction ||
+            (blocked && appState.captionsOnly);
         var langLabel = getLangLabel(appState.targetLanguage);
         var unsupportedTitle = "TTS not available for " + langLabel;
         var toggleTitle = supported
@@ -1211,9 +1227,10 @@
         if (els.captionsOnlyIdle) els.captionsOnlyIdle.checked = appState.captionsOnly;
         if (els.captionsOnlyDrawer) els.captionsOnlyDrawer.checked = appState.captionsOnly;
 
+        if (blocked) toggleLabel = toggleTitle = "Verify speech output before unmuting.";
         if (appState.sourceOnly) toggleLabel = toggleTitle = "Source only. Spoken readback is off.";
         if (els.ttsToggleBtn) {
-            els.ttsToggleBtn.disabled = !supported;
+            els.ttsToggleBtn.disabled = !supported || blocked;
             els.ttsToggleBtn.title = toggleTitle;
             els.ttsToggleBtn.setAttribute("aria-label", toggleLabel);
             els.ttsToggleBtn.classList.toggle("active", !appState.ttsMuted);
@@ -1222,7 +1239,7 @@
         }
 
         if (els.ttsDrawerToggle) {
-            els.ttsDrawerToggle.disabled = !supported;
+            els.ttsDrawerToggle.disabled = !supported || blocked;
             els.ttsDrawerToggle.title = toggleTitle;
             els.ttsDrawerToggle.setAttribute("aria-label", toggleLabel);
             els.ttsDrawerToggle.classList.toggle("active", !appState.ttsMuted);
@@ -1411,10 +1428,11 @@
         // The listening event need not echo unchanged settings. Keep the submitted
         // choices visible and fixed until we know whether this start succeeded.
         const pending = !!appState.pendingAction;
-        [els.idleTargetSelect, els.idleModelSelect, els.idleThinkingSelect, els.captionsOnlyIdle,
+        [els.idleTargetSelect, els.idleModelSelect, els.idleThinkingSelect,
             els.glossaryTerms, els.glossaryRemember, els.glossaryClear].forEach(function (control) {
             control.disabled = pending;
         });
+        els.captionsOnlyIdle.disabled = pending || (!!audioDevices?.outputBlocked && appState.captionsOnly);
         setCaptionProfileDisabled(pending);
         const inputStatus = pending ? "starting" : appState.status;
         if (audioDevices && audioDevices.status !== inputStatus) audioDevices.updateStatus(inputStatus);
@@ -1472,6 +1490,25 @@
         renderSpeakingHighlight();
     }
 
+    function translationFailureMessage(entry) {
+        if (entry.translationStatus === "pending") return "Translation pending.";
+        if (entry.translationStatus === "timed_out") return "Translation timed out.";
+        // Only show fixed explanations, never arbitrary failure details from a frame.
+        switch (entry.failureReason) {
+            case "provider_output_limit": return "Translation unavailable. The model reached its output limit.";
+            case "provider_refusal": return "The provider declined this translation.";
+            case "provider_reasoning_only": return "The model returned reasoning without a translation.";
+            case "provider_no_text": return "The model returned no translation.";
+            case "provider_unsupported": return "The provider rejected this model or its settings.";
+            case "provider_unavailable": return "The account cannot access this translation model.";
+            case "capacity_exhausted": return "The translation service is at capacity.";
+            case "provider_error": return "The translation request failed.";
+            case "model_catalogue_unavailable": return "Translation unavailable. Refresh model metadata in Settings.";
+            case "model_effort_unavailable": return "Translation unavailable. Check the thinking level in Settings.";
+            default: return "Translation unavailable.";
+        }
+    }
+
     function buildCaptionEntry(entry) {
         const div = document.createElement("div");
         div.className = "caption-entry";
@@ -1514,9 +1551,7 @@
         trans.className = "caption-translated";
 
         if (!hasReplayTranslation(entry)) {
-            const reason = entry.translationStatus === "pending" ? "Translation pending" : "Translation unavailable";
-            trans.textContent = reason + (entry.failureReason ? " (" + entry.failureReason + ")" : "") +
-                ". Replay unavailable.";
+            trans.textContent = translationFailureMessage(entry) + " Replay unavailable.";
             trans.classList.add("translation-unavailable");
         } else {
             trans.textContent = entry.translatedText;
@@ -1770,8 +1805,21 @@
             note += " Experimental caption qualification: may miss or delay captions; no automatic fallback.";
         }
         var meta = appState.translationCatalogue || {};
+        if (selected && selected.enabled && meta.fresh && !meta.error) {
+            if (selected.version_policy === "versioned") {
+                note += " Fixed release " + selected.id + ".";
+            } else if (selected.version_policy === "official_alias" && selected.catalogue_target) {
+                note += " The account lists " + selected.id + " as an alias for " + selected.catalogue_target + ".";
+            }
+        }
         note += meta.error ? " Refresh failed; stale choices are disabled." :
             (meta.fresh ? " Account metadata verified (cached for five minutes)." : " Account metadata not current; refresh required.");
+        if (typeof meta.last_verified === "string") {
+            const verified = new Date(meta.last_verified);
+            if (Number.isFinite(verified.getTime())) {
+                note += " Last verified " + verified.toISOString().slice(0, 16).replace("T", " ") + " UTC.";
+            }
+        }
         els.idleModelHelp.textContent = note;
         els.idleModelHelp.classList.toggle("hidden", !experimental);
         els.drawerModelHelp.textContent = "Changes apply to future captions. Requests already underway keep their model." +
@@ -2036,12 +2084,12 @@
         });
 
         els.enableAudioBtn.addEventListener("click", function () {
-            if (appState.sourceOnly) return;
+            if (appState.sourceOnly || appState.ttsMuted) return;
             if (!audioContext) {
                 getAudioContext();
             }
             audioContext.resume().then(function () {
-                if (appState.sourceOnly) return;
+                if (appState.sourceOnly || appState.ttsMuted) return;
                 appState.ttsAudioUnlocked = true;
                 send({ type: "tts_audio_enabled" });
                 renderTtsControls();
@@ -2587,8 +2635,16 @@
 
     function setCaptionsOnlyPreference(enabled) {
         if (appState.sourceOnly) return;
+        if (!enabled && audioDevices?.outputBlocked) {
+            renderTtsControls();
+            return;
+        }
         appState.captionsOnly = enabled;
         appState.ttsMuted = enabled;
+        if (!enabled && appState.outputMuted) {
+            appState.outputMuted = false;
+            audioDevices.render();
+        }
         try {
             localStorage.setItem(CAPTIONS_ONLY_KEY, String(enabled));
         } catch (_) { /* storage may be unavailable */ }
@@ -2603,7 +2659,7 @@
     }
 
     function toggleTtsMute() {
-        if (appState.sourceOnly) return;
+        if (appState.sourceOnly || audioDevices?.outputBlocked) return;
         if (appState.captionsOnly) {
             setCaptionsOnlyPreference(false);
             return;
@@ -2611,6 +2667,13 @@
         appState.ttsMuted = !appState.ttsMuted;
         if (appState.ttsMuted) {
             applyLocalTtsMuteEffects();
+        } else {
+            if (appState.outputMuted) {
+                appState.outputMuted = false;
+                audioDevices.render();
+            }
+            // An admitted reconnect while muted did not restore this unlock.
+            if (appState.ttsAudioUnlocked) send({ type: "tts_audio_enabled" });
         }
         send({ type: "tts_mute", muted: appState.ttsMuted });
         renderTtsControls();
@@ -2620,7 +2683,7 @@
     function resetSessionPreferences() {
         appState.fontSize = DEFAULT_FONT_SIZE;
         appState.sourceVisible = true;
-        appState.ttsMuted = appState.sourceOnly || appState.captionsOnly;
+        appState.ttsMuted = !!appState.outputMuted || appState.sourceOnly || appState.captionsOnly;
         appState.ttsSpeakingSeq = null;
         // Audio is scoped to this document/epoch.
         clearTtsPlaybackState();
@@ -2668,12 +2731,10 @@
             context: getAudioContext,
             canRoute: () => typeof AudioContext !== "undefined" &&
                 typeof AudioContext.prototype.setSinkId === "function",
-            unavailable: () => {
-                appState.ttsMuted = true;
-                applyLocalTtsMuteEffects();
-                send({type: "tts_mute", muted: true});
-                renderTtsControls();
-            },
+            unavailable: muteForOutputChange,
+            beforeOutputChange: muteForOutputChange,
+            mutedForOutput: () => appState.outputMuted && !appState.sourceOnly,
+            outputStateChanged: renderTtsControls,
         });
         audioDevices.mount(document);
         loadCaptionsOnlyPreference();

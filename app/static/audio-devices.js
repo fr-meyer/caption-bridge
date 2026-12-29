@@ -18,6 +18,8 @@
             this.session = null;
             this.revision = 0;
             this.outputBusy = false;
+            this.checkingOutput = false;
+            this.lastBlocked = false;
             this.choosingOutput = false;
             this.revealingOutputs = false;
             this.permissionCleanupFailed = false;
@@ -45,12 +47,24 @@
             document.querySelectorAll("[data-reveal-audio-outputs]").forEach(button => {
                 button.addEventListener("click", () => this.revealOutputs());
             });
-            this.media?.addEventListener?.("devicechange", () => this.refreshOutputs());
+            this.media?.addEventListener?.("devicechange", () => {
+                // The browser does not say which device changed. Silence an explicit
+                // route immediately, before the replacement inventory can resolve.
+                if (this.output && !this.outputBlocked) {
+                    this.checkingOutput = true;
+                    this.options.beforeOutputChange?.();
+                    this.render();
+                }
+                this.refreshOutputs();
+            });
             this.render();
             this.refreshOutputs();
         }
         canRoute() {
             return Boolean(this.options.canRoute());
+        }
+        get outputBlocked() {
+            return this.outputBusy || this.choosingOutput || this.checkingOutput || this.outputUnavailable;
         }
         refresh() {
             this.options.send({type: "refresh_input_devices"});
@@ -63,7 +77,7 @@
             this.inputs = data?.available || [];
             this.input = data?.selected || "default";
             this.activeInput = data?.active_label || null;
-            if (changed) this.setOutput("");
+            if (changed && (this.output || this.outputBusy || this.outputUnavailable)) this.setOutput("");
             this.render();
         }
         inventory(data) {
@@ -76,6 +90,13 @@
             this.status = status;
             this.render();
         }
+        invalidateOutput(message) {
+            this.notice = message;
+            if (!this.outputUnavailable) {
+                this.outputUnavailable = true;
+                this.options.unavailable();
+            }
+        }
         async refreshOutputs() {
             if (this.outputBusy || this.choosingOutput || this.revealingOutputs) {
                 this.refreshPending = true;
@@ -83,7 +104,9 @@
             }
             const revision = ++this.refreshRevision;
             if (!this.media?.enumerateDevices) {
-                if (!this.notice) this.notice = "Output list unavailable. Use system/browser audio settings.";
+                if (this.output) this.invalidateOutput(this.notice || "Cannot verify speech output. Choose a usable output before unmuting.");
+                else if (!this.notice) this.notice = "Output list unavailable. Use system/browser audio settings.";
+                this.checkingOutput = false;
                 this.render();
                 return;
             }
@@ -93,14 +116,14 @@
                 this.outputs = devices.filter(device => device.kind === "audiooutput" &&
                     device.deviceId && device.deviceId !== "default");
                 if (this.output && !this.outputs.some(device => device.deviceId === this.output)) {
-                    this.outputUnavailable = true;
-                    this.notice = "Selected speech output is unavailable. Speech is muted; choose an output and unmute.";
-                    this.options.unavailable();
+                    this.invalidateOutput("Selected speech output is unavailable. Choose a usable output before unmuting.");
                 }
             } catch (_) {
                 if (revision !== this.refreshRevision) return;
-                this.notice = "Output list unavailable. Current route is unchanged; check system/browser settings.";
+                if (this.output) this.invalidateOutput(this.notice || "Cannot verify speech output. Choose a usable output before unmuting.");
+                else this.notice = "Output list unavailable. Check system/browser settings.";
             }
+            this.checkingOutput = false;
             this.render();
         }
         async chooseOutput() {
@@ -108,18 +131,21 @@
             const session = this.session;
             this.choosingOutput = true;
             ++this.refreshRevision;
+            this.options.beforeOutputChange?.();
             this.render();
             try {
                 // This is invoked directly by the chooser button, with user activation.
                 const device = await this.media.selectAudioOutput();
                 if (session !== this.session) return;
                 if (!device?.deviceId) return;
-                if (!this.outputs.some(item => item.deviceId === device.deviceId)) this.outputs.push(device);
-                await this.setOutput(device.deviceId, device.label);
+                const id = device.deviceId === "default" ? "" : device.deviceId;
+                if (id && !this.outputs.some(item => item.deviceId === id)) this.outputs.push(device);
+                await this.setOutput(id, device.label);
             } catch (_) {
                 this.notice = "Output selection was not granted. Current route is unchanged.";
             } finally {
                 this.choosingOutput = false;
+                this.checkingOutput = !!this.output;
                 ++this.refreshRevision;
                 this.refreshPending = false;
                 this.render();
@@ -137,13 +163,14 @@
                 this.render();
                 return false;
             }
-            const context = this.options.context();
-            if (!context?.setSinkId) return false;
             const revision = ++this.revision;
             ++this.refreshRevision;
             this.outputBusy = true;
+            if (!this.choosingOutput) this.options.beforeOutputChange?.();
             this.render();
             try {
+                const context = this.options.context();
+                if (!context?.setSinkId) throw Error("Output routing unavailable");
                 // Serialize changes so a slow older request cannot override a New Session reset.
                 this.sinkQueue = (this.sinkQueue || Promise.resolve()).catch(() => {}).then(() => context.setSinkId(id));
                 await this.sinkQueue;
@@ -161,6 +188,7 @@
             } finally {
                 if (revision === this.revision) {
                     this.outputBusy = false;
+                    this.checkingOutput = !!this.output;
                     this.refreshPending = false;
                     this.refreshOutputs();
                 }
@@ -184,6 +212,10 @@
             select.value = value;
         }
         render() {
+            if (this.lastBlocked !== this.outputBlocked) {
+                this.lastBlocked = this.outputBlocked;
+                this.options.outputStateChanged?.();
+            }
             if (!this.document) return;
             const idle = ["idle_ready", "idle_blocked"].includes(this.status);
             this.inputSelects.forEach(select => {
@@ -195,7 +227,18 @@
                 const items = [{id: "", label: "System/browser default output"}, ...this.outputs.map((device, index) =>
                     ({id: device.deviceId, label: device.label || "Permitted audio output " + (index + 1)}))];
                 this.fill(select, items, this.output, "Selected output unavailable");
+                if (this.outputUnavailable && items.some(item => item.id === this.output)) {
+                    // Let the operator pick the same sink again if it reappears.
+                    const prompt = this.document.createElement("option");
+                    prompt.textContent = "Choose an output again";
+                    prompt.disabled = true;
+                    select.append(prompt);
+                    prompt.selected = true;
+                }
                 select.disabled = !this.canRoute() || this.outputBusy || this.choosingOutput || this.revealingOutputs;
+            });
+            this.document.querySelectorAll("[data-choose-audio-output]").forEach(button => {
+                button.disabled = this.outputBusy || this.choosingOutput;
             });
             this.document.querySelectorAll("[data-reveal-audio-outputs]").forEach(button => {
                 button.hidden = true; // No microphone-permission fallback for output discovery.
@@ -210,7 +253,10 @@
                 const output = this.outputUnavailable ? "Selected speech output is unavailable. " :
                     this.canRoute() ? "Speech output: " + this.outputLabel + ". " :
                     "Speech uses system/browser default output; this browser cannot select an output here. ";
-                element.textContent = input + output + this.notice;
+                const muted = this.options.mutedForOutput?.() && !this.outputBlocked
+                    ? (idle ? " Speech stays muted. Unmute after Start when ready." :
+                        " Speech stays muted. Unmute when ready.") : "";
+                element.textContent = input + output + this.notice + muted;
             });
         }
     }

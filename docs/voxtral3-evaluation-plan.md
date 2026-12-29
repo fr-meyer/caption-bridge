@@ -2,16 +2,14 @@
 
 Research/design revision 2, public-source corrections 2026-11-24; original design 2026-11-17. Original issue #90 criteria, not a production adapter or live result. Baseline inspected: c98f5e10981be7cc25e9d8ea6263065e46d10de3, tree 5a6462c05c8cdedd765f50a3a112c5abd6963cab. No dependency, settings, provider, device or default changes. This research lane authorizes **$0 additional spend, no audio uploads**. Existing campaign budgets/acceptance remain separate and unchanged. All experiment numbers below are proposals, not measurements.
 
-## Current public-source correction (2026-11-24)
+## Current disposition (2026-12-29)
 
-The completed [provider research artifact](provider-evidence-20261124.md) resolves
-public v3 rolling-alias existence, exact standard legacy/Medium prices and
-current preview privacy exclusions. It does not prove account entitlement or
-full costs. V3 remains Public Preview: ordinary training opt-out and ZDR exclude
-it, so confidential seminar use requiring those protections is a supported
-no-go without applicable written contract evidence. No upgrade is recommended.
-This corrects an unexecuted design, not a retrospective change to any completed
-campaign, default or measured result.
+**Defer confidential seminar use.** The [December evidence update](provider-evidence-20261229.md)
+records Public Preview status for Realtime 3.0 and 3.1. Ordinary training
+opt-out and zero data retention exclude both. No applicable contract
+exception has been established. The published rolling alias appears with
+3.0. Its effective target still requires verification. Keep 3.1 separate
+from the planned comparison.
 
 ## Evidence register
 
@@ -108,17 +106,28 @@ Decision now: retain semantic segmentation, no native-turn replacement. A later 
 
 ## Criterion 6: account, price, region and privacy
 
-**Current supplement (2026-11-24):** [completed public research and exact remaining matrix](provider-evidence-20261124.md) supersedes the earlier public retrieval gaps. Complete first-party cards document the v3 rolling alias, February $0.006/minute and Medium $1.50/M input plus $7.50/M output. February and Medium are deprecated, scheduled retirement 2027-04-30; this is not permission to bypass lifecycle checks or substitute a family. The recovered Admin ZDR table includes /v1/audio/transcriptions but not an explicit realtime WebSocket guarantee. Labs/Public Preview models are expressly excluded from both ordinary training opt-out and ZDR. Global api.mistral.ai has no specific inference-location commitment; EEA storage is a different claim. Dedicated regional token inference has a 1.1x surcharge and separate availability constraints, not a demonstrated realtime tariff.
+The [November pricing and privacy review](provider-evidence-20261124.md)
+provides historical estimates for the February and Medium baselines. Their
+scheduled retirement is 30 April 2027. The [December review](provider-evidence-20261229.md)
+confirms the preview rate only. The proposed downstream Medium arm remains
+blocked by the translation catalogue. Any substitute needs a new paired
+design. The global endpoint has no specific inference-location commitment.
+Regional token pricing does not establish a realtime audio tariff.
 
 Open account leaves, evidence owner = existing account administrator via redacted read-only console/contract evidence (no login, credential retrieval or account changes in this lane):
 
 1. Exact requested v3 rolling alias, target and realtime entitlement; legacy availability/lifecycle decision. Old metadata or another family working is not fresh proof for every family.
-2. Effective organization AND workspace tier/remaining audio seconds per minute/month, request limits, simultaneous WebSocket and session-duration limits. Public quota-scope documents conflict; no numeric values are inferred. No limit increase implied.
+2. Remaining audio seconds per minute and month, request limits, simultaneous WebSocket and session-duration limits. API keys share organization limits and the workspace may have stricter rules. Verify the effective allowance under both.
 3. Approved actual endpoint, inference AND storage residency, subprocessors, cross-border processing and applicable agreement. Global hosting prose is insufficient; regional control-plane data can remain outside the inference geography.
 4. Audio/transcript/error-content retention/deletion and any applicable model-specific contract exception; normal opt-out/ZDR controls cannot cover v3 under retrieved preview terms. No screenshot can by itself waive that exclusion.
 5. Currency/tax, minimums/rounding and failed/replayed-session charging, any applicable regional audio tariff, fixed input/output limits and total wire-attempt bounds. Optional TTS remains excluded unless separately priced/approved. No free-credit assumption.
 
-Budget proposal (unexecuted, no added authority): 16*15s*3 = 12 minutes per arm. Standard February ASR = $0.072, v3 ASR = $0.096, together $0.168. Medium adds input_tokens*1.50/1_000_000 + output_tokens*7.50/1_000_000. Freeze token ceilings and all application/SDK wire-attempt limits; add evidenced minimums/tax/other charges before calling this a complete quote. Primary application retries = 0, actual wire retries must also be zero; concurrency = 1. Any separately approved retry consumes a reserved full-session allowance before connect; at most one per failed pair with both original failures retained, otherwise stop. Reserve repairs/reconnects/hidden SDK attempts or disable them explicitly in a separately reviewed runner; application retry=0 alone does not establish the cost bound. Timeouts/cancellation do not imply free requests or refunds. Two simultaneous fast/accurate sessions remain prohibited. The old at-most-$1 proposal remains conditional on a complete calculation and separate authority, not new available budget; this lane's added ceiling is $0, with no spend. Retain all existing project reservations/unknown effects without resetting them.
+Each arm contains 16 clips of 15 seconds, repeated three times. The 12-minute
+preview arm alone costs an estimated $0.096 at the published rate. The earlier
+$0.168 combined ASR estimate depends on the historical February rate. Confirm
+fresh baseline and translation prices before calculating any spending ceiling.
+
+Freeze token ceilings and all application/SDK wire-attempt limits; add evidenced minimums/tax/other charges before calling this a complete quote. Primary application retries = 0, actual wire retries must also be zero; concurrency = 1. Any separately approved retry consumes a reserved full-session allowance before connect; at most one per failed pair with both original failures retained, otherwise stop. Reserve repairs/reconnects/hidden SDK attempts or disable them explicitly in a separately reviewed runner; application retry=0 alone does not establish the cost bound. Timeouts/cancellation do not imply free requests or refunds. Two simultaneous fast/accurate sessions remain prohibited. The old at-most-$1 proposal remains conditional on a complete calculation and separate authority, not new available budget; this lane's added ceiling is $0, with no spend. Retain all existing project reservations/unknown effects without resetting them.
 
 The preview privacy exclusion supports **no-go for confidential seminar use under ordinary terms**. Defer instead of purchasing an upgrade. A public/synthetic fixture comparison would still need its own applicable content, account, protocol and spend approval. Criterion 6 remains open for the precise unknown account/contract leaves, or a maintainer-approved deferred/research-only disposition; a completed research artifact does not imply full criterion satisfaction.
 

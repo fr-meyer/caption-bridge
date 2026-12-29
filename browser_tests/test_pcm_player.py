@@ -113,3 +113,31 @@ def test_controlled_ab_startup_metrics_distinguish_buffering_from_playback(page:
     assert results['buffered']['first_chunk_to_playback_ms'] == 400
     assert results['buffered']['initial_buffer_ms'] == 400
     assert results['streaming']['underruns'] == results['buffered']['underruns'] == 0
+
+
+@pytest.mark.parametrize(("arrivals_ms", "batches", "gap_ms"), [
+    ([0, 100, 200, 300, 400, 530], [4800, 2400, 2400, 2400, 2400], 0),
+    ([0, 100, 200, 300, 400, 700], [4800, 2400, 2400, 2400, 2400], 100),
+    ([0, 0, 0, 0, 0, 0], [4800, 4800, 4800], 0),
+])
+def test_streaming_refills_short_lead_but_still_batches_bursts(page: Page, arrivals_ms, batches, gap_ms):
+    _setup(page)
+    result = page.evaluate("""async times => {
+        for (const [i, ms] of times.entries()) {
+            ctx.currentTime = ms / 1000;
+            player.receive(msg(1, i, false, pcm(2400)));
+            await Promise.resolve();
+        }
+        const batches = nodes.map(n => n.buffer.length);
+        const retained = player.bytes;
+        player.receive(msg(1, times.length, true));
+        nodes.forEach(n => n.onended());
+        return {batches, retained, remaining: player.bytes, first: nodes[0].at,
+            events: events.map(e => e[0]), stats: events.at(-1)[2]};
+    }""", arrivals_ms)
+    assert result["events"] == ["chunk", "start", "complete"]
+    assert result["first"] == pytest.approx(arrivals_ms[1] / 1000 + 0.02)
+    assert result["stats"]["gap_ms"] == gap_ms
+    assert result["stats"]["underruns"] == int(gap_ms > 0)
+    assert result["batches"] == batches
+    assert result["retained"] == 6 * 2400 * 4 and result["remaining"] == 0

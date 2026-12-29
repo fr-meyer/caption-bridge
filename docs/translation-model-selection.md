@@ -6,7 +6,9 @@ Caption Bridge uses Voxtral for live speech transcription and Mistral's chat API
 
 1. Select **Refresh model metadata (no inference)**. Caption Bridge checks the
    public catalogue and the account's model list. A failed or stale check can
-   disable translation. Wait for the refresh interval before retrying.
+   disable translation. The last successful check appears in UTC. An eligible
+   selection shows the fixed release or the account's reported alias target.
+   Wait for the refresh interval before retrying.
 2. Select an enabled translation model. The configured startup choice still
    defaults to `mistral-medium-latest`. This version disables deprecated
    Medium and Codestral entries and keeps a saved selection visible.
@@ -32,7 +34,11 @@ are 10 seconds for Small and 20 seconds for Large and GLM.
 An empty answer or one cut off by the output limit fails the caption without
 an automatic retry. Even fluent partial text can omit a qualification or
 negation. The app skips readback of truncated text and keeps the original
-flagged caption if a quality repair runs out of tokens.
+flagged caption if a quality repair is truncated, refused or empty.
+The source remains available when translation fails. A timeout and an output
+limit have different messages. A temporary service error can trigger a
+bounded retry. A rejected model, unsupported setting or access denial
+stops further attempts for that caption, even during a retry.
 
 [Mistral's reasoning guide](https://docs.mistral.ai/inference/conversations/reasoning)
 documents a native `max` setting for GLM 5.3 and GLM 5.3 Flash. Caption Bridge

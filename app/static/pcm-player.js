@@ -114,7 +114,11 @@
         schedule(clip) {
             if (clip.cancelled || this.active !== clip) return;
             const context = this.o.context();
-            if (clip.samples && (clip.eos || clip.samples >= this.threshold)) {
+            // Keep the startup buffer and coalesce bursts. With less than one batch
+            // left, schedule 100 ms already in hand before waiting for another packet.
+            const refill = clip.started && clip.samples >= this.rate / 10 &&
+                clip.endTime - context.currentTime < this.threshold / this.rate;
+            if (clip.samples && (clip.eos || clip.samples >= this.threshold || refill)) {
                 const joined = new Float32Array(clip.samples);
                 let offset = 0;
                 clip.frames.forEach(frame => { joined.set(frame, offset); offset += frame.length; });

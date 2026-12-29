@@ -1,6 +1,5 @@
-# Earlier spoken readback prototype (#65)
+# Progressive spoken readback (#65)
 
-This candidate is stacked on frozen PR70 (bf587c51), with no change to its branch.
 Buffered whole-clip playback remains the default. Set
 `MISTRAL_TTS_STREAMING_PLAYBACK=true` only in an isolated evaluation configuration
 to select progressive PCM playback. The snapshot freezes that choice for each
@@ -11,8 +10,11 @@ translation dispatch or terminology provenance changes.
 
 The progressive mode collects 150 ms of mono float32 PCM at 24 kHz, then schedules
 adjacent Web Audio buffers against the audio clock with a 20 ms initial margin.
-A short clip starts at EOS. Later buffers remain contiguous when data arrives in
-time; late arrival increments numeric underrun/gap counters. A subsequent clip
+A short clip starts at the end of its stream (EOS). During playback the player
+normally batches another 150 ms of samples. When less than 150 ms of scheduled
+audio remains, it can submit 100 ms already in hand. This reduces waiting
+for the next packet at the cost of scheduling more buffers. If data arrives
+too late, the player records the underrun and gap. A subsequent clip
 waits until the preceding clip has both received EOS and finished every scheduled
 source. There is no promise of audible onset at the scheduling timestamp.
 

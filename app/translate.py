@@ -11,7 +11,7 @@ from contextvars import ContextVar
 
 from app import translation_quality
 from app.config import AppConfig
-from app.errors import extract_provider_error_info, is_capacity_exceeded
+from app.errors import ProviderErrorInfo, extract_provider_error_info, is_capacity_exceeded
 from app.glossary import Glossary, add_to_messages, effective_source
 from app.languages import get_language_label
 from app.pipeline_diagnostics import TranslationDiagnostics
@@ -247,6 +247,43 @@ class TranslationDispatcher:
         async with self._provider_slots:
             return await asyncio.wait_for(self._call_api(messages), timeout=timeout_s)
 
+    @staticmethod
+    def _provider_rejection(info: ProviderErrorInfo | None) -> str | None:
+        if info is None:
+            return None
+        if info.error_type == "guardrail_violation":
+            return "provider_refusal"
+        if info.status_code in {400, 404, 422}:
+            return "provider_unsupported"
+        if info.status_code in {401, 402, 403}:
+            return "provider_unavailable"
+        return None
+
+    def _record_request_error(
+        self, seq: int, session_id: str, stage: str, exc: Exception,
+    ) -> tuple[ProviderErrorInfo | None, bool]:
+        """Apply the same terminal rejection policy on initial and retried calls."""
+        info = extract_provider_error_info(exc)
+        rejection = self._provider_rejection(info)
+        self._record_failure(seq, session_id, stage, rejection or "provider_error", exc)
+        if rejection:
+            self._session_manager.mark_translation_failed(seq, session_id, reason=rejection)
+        return info, rejection is not None
+
+    @staticmethod
+    def _answer_failure(text: str, finish: str | None) -> str | None:
+        if finish in {"length", "model_length"}:
+            return "provider_output_limit"
+        if finish in {"error", "tool_calls"}:
+            return "provider_error"
+        if finish in {"content_filter", "refusal"}:
+            return "provider_refusal"
+        if finish == "reasoning_only":
+            return "provider_reasoning_only"
+        if not text or not text.strip():
+            return "provider_no_text"
+        return None
+
     async def _generic_one_second_retry(
         self,
         messages: list[dict],
@@ -271,8 +308,9 @@ class TranslationDispatcher:
             self._handle_translation_timeout(seq, target_language, session_id, stage="retry")
             return None
         except Exception as retry_exc:
-            self._record_failure(seq, session_id, "retry", "provider_error", retry_exc)
-            retry_info = extract_provider_error_info(retry_exc)
+            retry_info, settled = self._record_request_error(seq, session_id, "retry", retry_exc)
+            if settled:
+                return None
             if is_capacity_exceeded(retry_info):
                 raise
             logger.error(
@@ -281,7 +319,7 @@ class TranslationDispatcher:
                 type(retry_exc).__name__,
                 retry_info.status_code if retry_info is not None else None,
             )
-            self._session_manager.mark_translation_failed(seq, session_id)
+            self._session_manager.mark_translation_failed(seq, session_id, reason="provider_error")
             return None
 
     async def _retry_translation_on_capacity(
@@ -318,8 +356,9 @@ class TranslationDispatcher:
                 self._handle_translation_timeout(seq, target_language, session_id, stage="retry")
                 return None
             except Exception as retry_exc:
-                self._record_failure(seq, session_id, "retry", "provider_error", retry_exc)
-                retry_info = extract_provider_error_info(retry_exc)
+                retry_info, settled = self._record_request_error(seq, session_id, "retry", retry_exc)
+                if settled:
+                    return None
                 if is_capacity_exceeded(retry_info):
                     continue
                 try:
@@ -358,7 +397,7 @@ class TranslationDispatcher:
                     "recoverable": True,
                 },
             )
-            self._session_manager.mark_translation_failed(seq, session_id)
+            self._session_manager.mark_translation_failed(seq, session_id, reason="capacity_exhausted")
             return None
 
     async def _translate_task(
@@ -382,16 +421,8 @@ class TranslationDispatcher:
                 self._handle_translation_timeout(seq, target_language, session_id)
                 return
             except Exception as first_exc:
-                info = extract_provider_error_info(first_exc)
-                failure_reason = "provider_error"
-                if info is not None and info.status_code in {400, 404, 422}:
-                    failure_reason = "provider_unsupported"
-                elif info is not None and info.status_code in {401, 403}:
-                    failure_reason = "provider_unavailable"
-                self._record_failure(seq, session_id, "request", failure_reason, first_exc)
-                if info is not None and info.status_code in {400, 401, 403, 404, 422}:
-                    reason = "provider_unsupported" if info.status_code in {400, 404, 422} else "provider_unavailable"
-                    self._session_manager.mark_translation_failed(seq, session_id, reason=reason)
+                info, settled = self._record_request_error(seq, session_id, "request", first_exc)
+                if settled:
                     return
                 if is_capacity_exceeded(info):
                     translated = await self._retry_translation_on_capacity(
@@ -422,34 +453,10 @@ class TranslationDispatcher:
                     if translated is None:
                         return
 
-            if getattr(segment, "translation_finish_reason", None) == "length":
-                self._record_failure(seq, session_id, "request", "provider_output_limit",
-                                     error_type="response_error")
-                logger.warning("Translation output limit reached for segment #%d", seq)
-                self._session_manager.mark_translation_failed(
-                    seq, session_id, reason="provider_output_limit"
-                )
-                return
-
-            if getattr(segment, "translation_finish_reason", None) in {"content_filter", "refusal"}:
-                self._record_failure(seq, session_id, "request", "provider_refusal",
-                                     error_type="response_error")
-                self._session_manager.mark_translation_failed(seq, session_id, reason="provider_refusal")
-                return
-
-            if getattr(segment, "translation_finish_reason", None) == "reasoning_only":
-                self._record_failure(seq, session_id, "request", "provider_reasoning_only",
-                                     error_type="response_error")
-                self._session_manager.mark_translation_failed(seq, session_id, reason="provider_reasoning_only")
-                return
-
-            if not translated or not translated.strip():
-                self._record_failure(seq, session_id, "request", "provider_no_text",
-                                     error_type="response_error")
-                logger.warning("Translation provider returned no answer text for segment #%d", seq)
-                self._session_manager.mark_translation_failed(
-                    seq, session_id, reason="provider_no_text"
-                )
+            reason = self._answer_failure(translated, getattr(segment, "translation_finish_reason", None))
+            if reason:
+                self._record_failure(seq, session_id, "request", reason, error_type="response_error")
+                self._session_manager.mark_translation_failed(seq, session_id, reason=reason)
                 return
 
             # Usage and the last finish reason cover all attempts. Version
@@ -584,25 +591,30 @@ class TranslationDispatcher:
         ) / 1000
 
         repair_started = time.monotonic()
-        repair_failure_reason = "repair_error"
+        answer_failure = None
         try:
             async with self._provider_slots:
                 repair_text = await asyncio.wait_for(
                     self._call_repair_api(repair_messages),
                     timeout=repair_timeout_s,
                 )
-                if getattr(segment, "translation_finish_reason", None) == "length":
-                    # A fluent partial repair can omit a qualification or negation.
-                    # Keep the original flagged answer instead of accepting it.
-                    repair_failure_reason = "provider_output_limit"
-                    raise ValueError("translation_repair_output_limit")
+                answer_failure = self._answer_failure(
+                    repair_text, getattr(segment, "translation_finish_reason", None)
+                )
+                if answer_failure:
+                    # A refused or incomplete repair cannot replace the original.
+                    raise ValueError("invalid_translation_repair")
         except Exception as exc:
             session_id = self._request_session_id.get()
             if session_id is not None:
-                self._record_failure(segment.seq, session_id, "repair",
-                                     "repair_timeout" if isinstance(exc, TimeoutError) else repair_failure_reason,
-                                     exc, error_type="response_error" if repair_failure_reason == "provider_output_limit"
-                                     else "provider_error", request_timeout_ms=round(repair_timeout_s * 1000))
+                reason = answer_failure or self._provider_rejection(extract_provider_error_info(exc))
+                if not reason:
+                    reason = "repair_timeout" if isinstance(exc, TimeoutError) else "repair_error"
+                self._record_failure(
+                    segment.seq, session_id, "repair", reason, exc,
+                    error_type="response_error" if answer_failure else "provider_error",
+                    request_timeout_ms=round(repair_timeout_s * 1000),
+                )
             return raw_text, SegmentQuality(
                 flagged=True,
                 reasons=initial_reasons,
