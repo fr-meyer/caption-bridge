@@ -34,13 +34,28 @@ an automatic retry. Even fluent partial text can omit a qualification or
 negation. The app skips readback of truncated text and keeps the original
 flagged caption if a quality repair runs out of tokens.
 
-Mistral Vibe labels its highest control “Max” but maps it to `reasoning_effort="high"` on the Mistral backend. We label the API request value here, rather than claiming Mistral-hosted GLM has a separately verified native Max setting. See [Mistral Vibe's request mapping](https://github.com/mistralai/mistral-vibe/blob/7c19608af06f6c61d63f8f7a5c3430da73fba2ab/vibe/core/llm/backend/mistral.py#L257-L262). Two public-text High requests to Mistral-hosted GLM returned captions, but this does not establish that High improves translation quality or live-audio readability.
+[Mistral's reasoning guide](https://docs.mistral.ai/inference/conversations/reasoning)
+documents a native `max` setting for GLM 5.3 and GLM 5.3 Flash. Caption Bridge
+does not request it. The app's High control sends `high`, the value also used
+by the [Vibe version that labelled its control “Max”](https://github.com/mistralai/mistral-vibe/blob/7c19608af06f6c61d63f8f7a5c3430da73fba2ab/vibe/core/llm/backend/mistral.py#L257-L262).
+Large 4 currently uses high reasoning at Provider default. Two public-text
+High requests to GLM returned captions. That small sample cannot establish a
+quality or readability improvement for live audio.
 
 Choose a model before Start, or change it in Settings during a session. A live change applies to the next finalized source segment. Translations already running, including their retries and quality-repair request, keep the model and thinking level selected when their segment was created. A provider response with no answer text marks that caption as failed without an automatic retry. Other failed provider requests follow the existing caption failure path; the selector does not fall back to a different model without a user choice.
 
-The private JSON transcript records each segment's source text, translated text, target language, selected translation model ID, thinking level, output-token limit, revision, prompt version, creation/completion timestamps, and quality result. It also records model or thinking-level changes with a timestamp and first affected segment number. When Mistral returns them, the transcript records its response model ID, last finish reason, and the sum of reported prompt and completion tokens from translation and repair responses. These fields may be absent for failed requests, legacy sessions, or providers that do not report them. The configured default in config.translate_model is not a substitute for each segment's model field.
+The private JSON transcript records each segment's source text, translated text, target language, selected translation model ID, thinking level, output-token limit, revision, prompt version, creation/completion timestamps, and quality result. It also records model or thinking-level changes with a timestamp and first affected segment number. When available, the transcript records the verified version ID, last finish reason and cumulative token usage for translation and repair requests. These fields may be absent for failed requests, legacy sessions, or providers that do not report them. The configured default in config.translate_model is not a substitute for each segment's model field.
 
-The -latest IDs are aliases and can point to a newer release later. A response model ID may itself still be an alias, so these records do not guarantee a pinned model build. For a controlled quality comparison, keep the source text, target language, glossary, prompt version, and model IDs alongside the observed latency and human quality judgment. The app does not currently run an automatic quality benchmark when switching models.
+Under [Mistral's naming rules](https://docs.mistral.ai/inference/model-lifecycle),
+`mistral-large-latest` can change generations and `mistral-large-4` can change
+minor versions. The fixed ID is `mistral-large-4-0`. Caption Bridge preserves
+the requested ID. It records a resolved version only when the provider
+reports a known, compatible fixed build for an alias. The version follows
+the caption that is kept, even when a later repair is discarded. Usage
+includes every reported attempt. For a controlled
+comparison, keep the text, target language, glossary, prompt version and
+model IDs alongside latency and human quality judgments. Switching models
+does not run a quality benchmark.
 
 No model or thinking choice is saved in browser storage. An ordinary new session starts from the configured default. After a source-only session, New Session preserves the previous model and thinking choice for validation on the next Start. The journal persists the session's model changes and per-segment metadata for interrupted-session recovery; old journals retain unknown model metadata rather than guessing.
 

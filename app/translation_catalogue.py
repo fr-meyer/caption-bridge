@@ -56,35 +56,68 @@ class ModelCatalogue:
                 "error": self.error, "public_verified_at": self.public_verified_at, "models": models}
 
 
+def alias_target_error(model, target, lifecycle, policies):
+    """An official alias must point directly to an eligible, compatible fixed ID."""
+    evidence = lifecycle.get(model, {})
+    if evidence.get("alias") != model:
+        return None
+    fixed = lifecycle.get(target, {}) if isinstance(target, str) else {}
+    if fixed.get("status") != "active" or fixed.get("alias"):
+        return "alias_target_unverified"
+    if (evidence.get("family") != fixed.get("family")
+            or evidence.get("variant") != fixed.get("variant")
+            or model not in policies or target not in policies
+            or policies[model] != policies[target]):
+        return "alias_execution_contract_unverified"
+    return None
+
+
+def _same_capabilities(left, right):
+    # Python equates True with 1 and False with 0. JSON capability flags are
+    # type-sensitive, including on duplicate records that omit their aliases.
+    if type(left) is not type(right) or left != right:
+        return False
+    return not isinstance(left, dict) or all(
+        type(value) is type(right[key]) for key, value in left.items()
+    )
+
+
 def reconcile(rows, lifecycle, policies):
     """Never infer lifecycle, family, alias or execution contract from an ID."""
     expanded = []
     for row in rows:
         if not isinstance(row, dict):
             continue
+        aliases = row.get("aliases", [])
+        if isinstance(aliases, list) and len(aliases) > 100:
+            # Truncation could discard a second target for a selected alias.
+            raise ValueError("Account alias list exceeds limit")
+        if not isinstance(row.get("id"), str) or not row["id"]:
+            continue
         # This annotation belongs to reconciliation, never to account input.
         # Derive it below only from an observed row's explicit alias declaration.
         row = dict(row)
         row.pop("catalogue_target", None)
         expanded.append(row)
-        aliases = row.get("aliases", [])
         if isinstance(aliases, list):
-            for alias in aliases[:100]:
+            for alias in aliases:
                 if isinstance(alias, str) and lifecycle.get(alias, {}).get("alias") == alias:
-                    expanded.append(dict(row, id=alias, catalogue_target=row.get("id")))
+                    expanded.append(dict(row, id=alias, catalogue_target=row["id"]))
     by_id = {}
     for row in expanded:
-        if isinstance(row, dict) and isinstance(row.get("id"), str):
-            by_id.setdefault(row["id"], []).append(row)
+        by_id.setdefault(row["id"], []).append(row)
+    # One conflicting fixed card invalidates every alias it advertised, even
+    # when the second card omits the aliases list.
+    conflicts = {
+        model for model, cards in by_id.items()
+        if any(not _same_capabilities(card.get("capabilities"), cards[0].get("capabilities")) or
+               card.get("deprecation") != cards[0].get("deprecation") for card in cards[1:])
+    }
     selected, disabled = {}, []
     for model, duplicates in by_id.items():
         row, evidence = duplicates[0], lifecycle.get(model, {})
         targets = {item["catalogue_target"] for item in duplicates if item.get("catalogue_target")}
-        if targets:
-            row = dict(row, catalogue_target=sorted(targets)[0])
-        conflicts = len(targets) > 1 or any(
-            item.get("capabilities") != duplicates[0].get("capabilities") or
-            item.get("deprecation") != duplicates[0].get("deprecation") for item in duplicates)
+        target = next(iter(targets)) if len(targets) == 1 else None
         reason = None
         deprecation = None
         if row.get("deprecation"):
@@ -102,29 +135,21 @@ def reconcile(rows, lifecycle, policies):
             capabilities = {}
         if reason:
             pass
-        elif conflicts:
+        elif len(targets) > 1 or model in conflicts or target in conflicts:
             reason = "conflicting_account_metadata"
         elif capabilities.get("completion_chat") is not True:
             reason = "text_chat_not_supported"
         elif evidence.get("status") != "active":
             reason = "lifecycle_" + evidence.get("status", "unknown")
-        elif row.get("catalogue_target") and lifecycle.get(row["catalogue_target"], {}).get("status") != "active":
-            reason = "alias_target_unverified"
-        elif evidence.get("alias") == model and not row.get("catalogue_target"):
-            reason = "alias_target_unverified"
-        elif row.get("catalogue_target") and (
-            evidence.get("family") != lifecycle.get(row["catalogue_target"], {}).get("family") or
-            evidence.get("variant") != lifecycle.get(row["catalogue_target"], {}).get("variant") or
-            model not in policies or row["catalogue_target"] not in policies or
-            policies[model] != policies[row["catalogue_target"]]
-        ):
-            reason = "alias_execution_contract_unverified"
-        elif model not in policies:
-            reason = "execution_policy_unverified"
+        else:
+            # Reject chains before ranking so they cannot hide a verified version.
+            reason = alias_target_error(model, target, lifecycle, policies)
+            if reason is None and model not in policies:
+                reason = "execution_policy_unverified"
         item = {"id": model, "label": row.get("name") or model,
                 "enabled": reason is None, "reason": reason,
                 "qualification": "source_only_not_live_qualified",
-                "catalogue_target": row.get("catalogue_target"),
+                "catalogue_target": target,
                 "account_deprecation_at": deprecation,
                 "public_status": evidence.get("status", "unknown"),
                 "lifecycle_source": evidence.get("source"),
@@ -135,7 +160,8 @@ def reconcile(rows, lifecycle, policies):
             disabled.append(item)
             continue
         family = evidence.get("family", model)
-        rank = (item["version_policy"] == "official_alias", evidence.get("release", 0))
+        rank = (item["version_policy"] == "official_alias",
+                evidence.get("preferred_alias", False), evidence.get("release", 0))
         if family not in selected or rank > selected[family][0]:
             selected[family] = (rank, item)
     return [item for _, item in selected.values()] + disabled

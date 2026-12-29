@@ -49,7 +49,7 @@ def test_refresh_emits_catalogue_not_playback_reset_snapshot(tmp_path, monkeypat
     async def public(evidence):
         return evidence
     async def account():
-        return [dict(id="mistral-large-4", aliases=["mistral-large-latest"],
+        return [dict(id="mistral-large-4-0", aliases=["mistral-large-latest"],
                      capabilities={"completion_chat": True})]
     config = AppConfig(_env_file=None, MISTRAL_TTS_ENABLED=False,
                        JOURNAL_DIR=str(tmp_path / "journal"),
@@ -91,7 +91,7 @@ def test_owner_renews_past_ttl_and_publishes_failure_state(tmp_path, monkeypatch
         calls.append(True)
         if len(calls) >= 3:
             raise ValueError("synthetic failure")
-        return [dict(id="mistral-large-4", aliases=["mistral-large-latest"],
+        return [dict(id="mistral-large-4-0", aliases=["mistral-large-latest"],
                      capabilities={"completion_chat": True})]
     config = AppConfig(_env_file=None, MISTRAL_TTS_ENABLED=False,
                        JOURNAL_DIR=str(tmp_path / "journal"),

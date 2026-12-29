@@ -18,6 +18,7 @@ from app.pipeline_diagnostics import TranslationDiagnostics
 from app.providers import MistralTranslationProvider, TranslationProvider, TranslationResponse
 from app.state import SegmentQuality
 from app.translation_models import (
+    resolved_translation_version,
     translation_output_limit,
     validate_reasoning_effort,
     validate_translation_model,
@@ -451,9 +452,15 @@ class TranslationDispatcher:
                 )
                 return
 
+            # Usage and the last finish reason cover all attempts. Version
+            # evidence belongs only to the text we keep, including on a tie.
+            original_text = translated
+            original_version = getattr(segment, "translation_model_resolved", None)
             translated, quality = await self._check_and_repair(
-                translated, segment, target_language, glossary
+                original_text, segment, target_language, glossary
             )
+            if translated == original_text:
+                segment.translation_model_resolved = original_version
             logger.info(
                 "Translated segment: seq=%d chars=%d", seq, len(translated or "")
             )
@@ -487,12 +494,15 @@ class TranslationDispatcher:
             self._request_model.reset(token)
 
     def _record_response(self, response: str | TranslationResponse) -> str:
-        if isinstance(response, str):
-            return response
         segment = self._request_segment.get()
+        if isinstance(response, str):
+            if segment is not None:
+                segment.translation_model_resolved = None
+            return response
         if segment is not None:
-            if response.resolved_model and response.resolved_model != self._request_model.get():
-                segment.translation_model_resolved = response.resolved_model
+            segment.translation_model_resolved = resolved_translation_version(
+                self._request_model.get(), response.resolved_model,
+            )
             if response.prompt_tokens is not None:
                 segment.translation_prompt_tokens = (
                     (segment.translation_prompt_tokens or 0) + response.prompt_tokens

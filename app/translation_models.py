@@ -6,7 +6,7 @@ import time
 
 from app.config import AppConfig
 from app.model_lifecycle import lifecycle_metadata
-from app.translation_catalogue import ModelCatalogue
+from app.translation_catalogue import ModelCatalogue, alias_target_error
 
 
 class TranslationModelCatalogue(ModelCatalogue):
@@ -19,13 +19,14 @@ class TranslationModelCatalogue(ModelCatalogue):
 
 
 catalogue = TranslationModelCatalogue(timeout=10)
-# Public model declarations checked 2026-11-24. Account availability and
+# Public model declarations checked 2026-12-29. Account availability and
 # applicable privacy terms remain independent from a GA vendor badge.
 # Medium 3.5 explicitly deprecated 2026-10-31; preserve family, never substitute.
 LIFECYCLE = {
-    "mistral-large-latest": {"status": "active", "family": "large", "alias": "mistral-large-latest"},
-    "mistral-large-4": {"status": "active", "family": "large", "release": 20261105},
-    "mistral-large-4-0": {"status": "active", "family": "large", "release": 20261105},
+    "mistral-large-latest": {"status": "active", "family": "large", "alias": "mistral-large-latest",
+                             "preferred_alias": True},
+    "mistral-large-4": {"status": "active", "family": "large", "alias": "mistral-large-4"},
+    "mistral-large-4-0": {"status": "active", "family": "large", "release": 20261005},
     "mistral-small-latest": {"status": "active", "family": "small", "alias": "mistral-small-latest"},
     "mistral-small-2603": {"status": "active", "family": "small", "release": 202603},
     "mistral-medium-latest": {"status": "deprecated", "family": "medium"},
@@ -33,10 +34,12 @@ LIFECYCLE = {
     "mistral-medium-3-5": {"status": "deprecated", "family": "medium", "release": 20260428},
     "zai-glm-5-3": {"status": "active", "family": "glm", "variant": "standard", "release": 53},
     "zai-glm-5": {"status": "active", "family": "glm", "variant": "standard", "alias": "zai-glm-5"},
-    "zai-glm-latest": {"status": "active", "family": "glm", "variant": "standard", "alias": "zai-glm-latest"},
+    "zai-glm-latest": {"status": "active", "family": "glm", "variant": "standard",
+                       "alias": "zai-glm-latest", "preferred_alias": True},
     "zai-glm-5-3-flash": {"status": "active", "family": "glm-flash", "variant": "flash", "release": 20261022},
     "deepseek-v4-1-flash-1017": {"status": "preview", "family": "deepseek-flash", "release": 20261028},
-    "zai-glm-5-2": {"status": "deprecated", "family": "glm", "release": 52},
+    "zai-glm-5-2": {"status": "retired", "family": "glm", "release": 52},
+    "glm-5-2": {"status": "retired", "family": "glm", "release": 52},
     "mistral-large-2512": {"status": "deprecated", "family": "large", "release": 20251201},
 }
 _SOURCE_PAGES = {
@@ -66,7 +69,9 @@ for _model in _CODESTRAL_IDS:
 LIFECYCLE["codestral-latest"]["alias"] = "codestral-latest"
 
 for _model, _evidence in LIFECYCLE.items():
-    if _model in _CODESTRAL_IDS or _model in {"zai-glm-5-2", "mistral-large-2512", "mistral-medium-3"}:
+    if _model in _CODESTRAL_IDS or _model in {
+        "zai-glm-5-2", "glm-5-2", "mistral-large-2512", "mistral-medium-3",
+    }:
         _evidence["source"] = "https://docs.mistral.ai/models"
     else:
         _evidence["source"] = "https://docs.mistral.ai/models/" + _SOURCE_PAGES[_evidence["family"]]
@@ -102,6 +107,16 @@ HIGH_REASONING_EFFORT = "high"
 TRANSLATION_PROMPT_VERSION = "academic-caption-v1"
 
 
+def resolved_translation_version(requested: str | None, reported: str | None) -> str | None:
+    """Record only a compatible fixed build reported for a registered alias."""
+    evidence = LIFECYCLE.get(requested, {})
+    if not requested or evidence.get("alias") != requested or evidence.get("status") != "active":
+        return None
+    if alias_target_error(requested, reported, LIFECYCLE, EXECUTION_POLICIES):
+        return None
+    return reported
+
+
 def translation_output_limit(model: str, effort: str) -> int:
     policy = EXECUTION_POLICIES.get(model)
     if policy is None:
@@ -132,12 +147,12 @@ def _execution_choice(row):
         row.update(enabled=False, reason="privacy_preview_excluded")
     elif row["id"] not in EXECUTION_POLICIES:
         row.update(enabled=False, reason=row.get("reason") or "execution_policy_unverified")
-    elif row.get("catalogue_target") and LIFECYCLE.get(
-        row["catalogue_target"], {}
-    ).get("alias"):
-        # Alias-to-alias metadata is not a resolved version, even if family and
-        # request budgets match. Never follow or guess a rolling target chain.
-        row.update(enabled=False, reason="alias_target_unverified")
+    elif row.get("enabled"):
+        # Old cache entries may predate the major alias declaration.
+        error = alias_target_error(row["id"], row.get("catalogue_target"),
+                                   LIFECYCLE, EXECUTION_POLICIES)
+        if error:
+            row.update(enabled=False, reason=error)
     return row
 
 

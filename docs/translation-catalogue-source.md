@@ -4,6 +4,15 @@ Source implementation completed in the exclusive E worktree. Not a deployment or
 
 ## December 29, 2026 update
 
+[Mistral's model lifecycle guide](https://docs.mistral.ai/inference/model-lifecycle)
+distinguishes a major alias from a fixed major and minor release. For
+[Large 4](https://docs.mistral.ai/models/mistral-large-4-0), both
+`mistral-large-latest` and `mistral-large-4` require a direct account
+declaration on `mistral-large-4-0`. The catalogue rejects missing, chained
+and conflicting targets before ranking choices. Within Large and GLM, it
+prefers an eligible latest alias over a major alias, then a verified fixed
+release. This ranking never changes a saved selection.
+
 [Mistral's model table](https://docs.mistral.ai/models) lists November 30
 deprecation and December 31 retirement for both Codestral IDs. Both are
 disabled immediately. Their saved identities and historical output budgets
@@ -59,7 +68,7 @@ Verified official cards (https://docs.mistral.ai/models/):
 | ministral-3-14b-25-12 | ministral-14b-2512, ministral-14b-latest | GA | 200/default |
 | voxtral-small-25-07 | voxtral-small-2507, voxtral-small-latest | GA | 200/default |
 
-Public refresh of all 11 cards passed on 2026-11-17; the table's current names/lifecycle were refreshed from complete official Markdown cards on 2026-11-24. The output-cap column remains an application source policy, not vendor capacity. GLM now has a documented rolling alias; Flash and DeepSeek do not. DeepSeek's Public Preview excludes ordinary training opt-out/ZDR, so a general active lifecycle status cannot establish privacy eligibility. These new declarations need account-target/policy corroboration and coordinator/backend changes before expanded runtime eligibility. Medium's precise current model-card Deprecated badge supersedes older capability guides mentioning its alias. Startup remains Medium, visibly unavailable; no silent family switch. Historical Large 3 and GLM 5.2 remain deprecated, not revived through replacement cards. Magistral Small 1.2 card was also checked and is deprecated. Other returned account chat families without verified evidence remain explicitly unknown/unavailable, not silently eligible. The catalogue does not claim these 11 cards exhaust future account inventories.
+Public refresh of all 11 cards passed on 2026-11-17; the table's current names/lifecycle were refreshed from complete official Markdown cards on 2026-11-24. The output-cap column remains an application source policy, not vendor capacity. GLM now has a documented rolling alias; Flash and DeepSeek do not. DeepSeek's Public Preview excludes ordinary training opt-out/ZDR, so a general active lifecycle status cannot establish privacy eligibility. These new declarations need account-target/policy corroboration and coordinator/backend changes before expanded runtime eligibility. Medium's precise current model-card Deprecated badge supersedes older capability guides mentioning its alias. Startup remains Medium, visibly unavailable; no silent family switch. Large 3 is deprecated and GLM 5.2 has retired. Both stay disabled. Magistral Small 1.2 card was also checked and is deprecated. Other returned account chat families without verified evidence remain explicitly unknown/unavailable, not silently eligible. The catalogue does not claim these 11 cards exhaust future account inventories.
 
 Explicit refresh runs bounded public and account metadata in parallel with sibling cancellation: public requests have four-second per-request limits, three concurrent requests, 3MB response ceiling, eight-second aggregate deadline; complete refresh ten seconds. Success/failure cooldown is five minutes. Disconnect cancels ownership. Public evidence has a seven-day freshness ceiling (initial packet expires 2026-11-24); successful public refresh renews it. Refresh emits a catalogue-only event, not a player-resetting session snapshot.
 

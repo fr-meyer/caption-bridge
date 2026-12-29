@@ -26,8 +26,9 @@ def card(url):
     rows = {k: v for k, v in models.LIFECYCLE.items()
             if v["source"] == url and v["refresh_public"]}
     names = json.dumps(list(rows)).replace('"', r'\"')
-    return (CARD.read_text().replace("mistral-large-4-0", url.rsplit("/", 1)[1])
-            .replace(r'[\"mistral-large-4\",\"mistral-large-latest\"]', names)
+    return (CARD.read_text()
+            .replace(r'[\"mistral-large-4\",\"mistral-large-4-0\",\"mistral-large-latest\"]', names)
+            .replace("mistral-large-4-0", url.rsplit("/", 1)[1])
             .replace("GA", next(iter(rows.values()))["vendor_status"]))
 
 
@@ -74,7 +75,7 @@ def test_full_refresh_control(case, session, monkeypatch):
     async def listing():
         pairs = [("mistral-small-2603", "mistral-small-latest"), OLD]
         if phase != "account_missing":
-            pairs.append(("mistral-large-4", CONTROL))
+            pairs.append(("mistral-large-4-0", CONTROL))
         accounts.append([model for model, _ in pairs])
         return [{"id": model, "capabilities": {"completion_chat": True},
                  "aliases": [] if phase == "alias_missing" and alias == CONTROL else [alias]}
@@ -131,7 +132,7 @@ def test_full_refresh_control(case, session, monkeypatch):
         assert "codestral-25-08" not in requests
         assert sorted(requests) == sorted({v["source"].rsplit("/", 1)[1]
                                           for v in models.LIFECYCLE.values() if v["refresh_public"]})
-        assert choices[CONTROL]["catalogue_target"] == "mistral-large-4"
+        assert choices[CONTROL]["catalogue_target"] == "mistral-large-4-0"
         assert manager.session.segments[0].translation_status == "done"
         for model in OLD:
             assert not choices[model]["enabled"]
@@ -148,7 +149,7 @@ def test_full_refresh_control(case, session, monkeypatch):
         else:
             assert choices["mistral-small-latest"]["enabled"]
             if case == "alias_missing":
-                assert choices["mistral-large-4"]["enabled"]
+                assert choices["mistral-large-4-0"]["enabled"]
     assert manager.session.translation_model == CONTROL
 
 

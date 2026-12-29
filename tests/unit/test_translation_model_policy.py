@@ -24,6 +24,9 @@ from app.translation_catalogue import reconcile
 
 GLM = "zai-glm-5-3"
 ALIASES = ["zai-glm-5", "zai-glm-latest"]
+LARGE = "mistral-large-4-0"
+MAJOR = "mistral-large-4"
+LATEST = "mistral-large-latest"
 PREVIEW = "deepseek-v4-1-flash-1017"
 FIXTURE = Path(__file__).parents[1] / "fixtures/model-lifecycle/large-current-flight.html"
 URL = "https://docs.mistral.ai/models/mistral-large-4-0"
@@ -244,6 +247,80 @@ def test_alias_chain_is_not_concrete_resolution(monkeypatch, alias, target):
     assert choice["reason"] == "alias_target_unverified"
 
 
+@pytest.mark.parametrize("fixed,major,latest", [(LARGE, MAJOR, LATEST), (GLM, *ALIASES)])
+@pytest.mark.parametrize("latest_first", [True, False])
+@pytest.mark.parametrize("fixed_first", [True, False])
+def test_preferred_direct_alias_is_independent_of_listing_order(
+    fixed, major, latest, latest_first, fixed_first,
+):
+    aliases = [latest, major] if latest_first else [major, latest]
+    version = account(fixed, aliases=aliases)
+    rows = [account(alias) for alias in aliases]
+    rows.insert(0 if fixed_first else len(rows), version)
+    choices = by_id(populate(rows))
+    assert list(choices) == [latest]
+    assert choices[latest]["enabled"]
+    assert choices[latest]["version_policy"] == "official_alias"
+    assert choices[latest]["catalogue_target"] == fixed
+
+
+@pytest.mark.parametrize("alias,other", [(MAJOR, LATEST), (LATEST, MAJOR)])
+@pytest.mark.parametrize("fixed_first", [True, False])
+def test_unverified_alias_chain_cannot_hide_a_fixed_release(alias, other, fixed_first):
+    rows = [account(alias, aliases=[other]), account(LARGE)]
+    choices = by_id(populate(rows[::-1] if fixed_first else rows))
+    assert choices[LARGE]["enabled"] and choices[LARGE]["version_policy"] == "versioned"
+    for name in (alias, other):
+        assert not choices[name]["enabled"]
+        assert choices[name]["reason"] == "alias_target_unverified"
+
+
+def test_account_conflict_on_fixed_id_also_disables_its_aliases():
+    choices = by_id(populate([account(LARGE, aliases=[MAJOR, LATEST]), account(LARGE, chat=False)]))
+    assert set(choices) == {LARGE, MAJOR, LATEST}
+    assert all(not row["enabled"] and row["reason"] == "conflicting_account_metadata"
+               for row in choices.values())
+
+
+@pytest.mark.parametrize("flag", ["completion_chat", "reasoning"])
+@pytest.mark.parametrize("numeric_first", [True, False])
+def test_numeric_capability_is_not_corroboration_of_a_boolean(flag, numeric_first):
+    numeric = account(LARGE)
+    numeric["capabilities"][flag] = 1
+    rows = [numeric, account(LARGE, aliases=[LATEST])]
+    choices = by_id(populate(rows if numeric_first else rows[::-1]))
+    for model in (LARGE, LATEST):
+        assert not choices[model]["enabled"]
+        assert choices[model]["reason"] == "conflicting_account_metadata"
+
+
+def test_oversized_alias_list_cannot_conceal_another_target():
+    aliases = ["unregistered"] * 100
+    rows = [account(LARGE, aliases=[LATEST]), account(GLM, aliases=aliases)]
+    cache = populate(rows)
+    assert by_id(cache)[LATEST]["enabled"]
+    aliases.append(LATEST)
+
+    async def refresh():
+        return rows
+
+    cache.attempted_at = None
+    asyncio.run(cache.refresh(refresh, models.LIFECYCLE, models.EXECUTION_POLICIES))
+    assert cache.error == "catalogue_refresh_failed"
+    assert not any(row["enabled"] for row in by_id(cache).values())
+
+
+@pytest.mark.parametrize("alias,target", [(MAJOR, None), (LATEST, MAJOR), (MAJOR, GLM)])
+def test_stale_large_cache_cannot_relax_alias_requirements(alias, target, monkeypatch):
+    cache = populate([])
+    cache.entries = [dict(id=alias, enabled=True, catalogue_target=target)]
+    monkeypatch.setattr(models, "catalogue", cache)
+    assert not by_id(cache)[alias]["enabled"]
+    with pytest.raises(ValueError):
+        models.validate_translation_model(alias, AppConfig(_env_file=None))
+    assert cache.entries[0]["enabled"]
+
+
 @pytest.mark.parametrize("model", ["zai-glm-future-latest", "zai-glm-5-3-flash-latest",
                                    "deepseek-latest", "unlisted-chat-model"])
 def test_unknown_alias_or_family_never_enabled(model):
@@ -252,7 +329,7 @@ def test_unknown_alias_or_family_never_enabled(model):
     assert by_id(cache)[model]["reason"] == "lifecycle_unknown"
 
 
-@pytest.mark.parametrize("model", ["mistral-large-4", "mistral-small-2603", GLM,
+@pytest.mark.parametrize("model", ["mistral-large-4-0", "mistral-small-2603", GLM,
                                    "zai-glm-5-3-flash",
                                    "ministral-3b-2512", "ministral-8b-2512",
                                    "ministral-14b-2512", "voxtral-small-2507"])
