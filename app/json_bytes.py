@@ -18,12 +18,22 @@ def _finite_float(value: str) -> float:
     return parsed
 
 
+def _unique_object(pairs: list[tuple[str, Any]]) -> dict:
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("Duplicate JSON member")
+    return obj
+
+
 def loads(raw: str | bytes | bytearray) -> Any:
     # Explicit UTF-8 keeps the wire and journal formats identical. Reject
     # escaped lone surrogates before they can break a later UTF-8 write.
     text = raw if isinstance(raw, str) else raw.decode("utf-8")
-    result = json.loads(text, parse_constant=_invalid_number, parse_float=_finite_float)
-    if "\\u" in text or not text.isascii():
+    result = json.loads(
+        text, parse_constant=_invalid_number, parse_float=_finite_float,
+        object_pairs_hook=_unique_object,
+    )
+    if "\\u" in text or (isinstance(raw, str) and not text.isascii()):
         json.dumps(result, ensure_ascii=False).encode("utf-8")
     return result
 

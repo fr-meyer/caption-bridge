@@ -16,7 +16,8 @@ def test_bytes_preserve_utf8_and_framing():
 
 
 @pytest.mark.parametrize("data", [b"\xff", "NaN", "Infinity", "-Infinity", "1e500",
-                                  r'{"key":"\udfff"}', r'{"\ud800":null}', b'{}{}'])
+                                  r'{"key":"\udfff"}', r'{"\ud800":null}', b'{}{}',
+                                  '{"type":"start_source_only","type":"start"}'])
 def test_reject_non_json_or_unwritable_data(data):
     with pytest.raises(ValueError):
         json_bytes.loads(data)
