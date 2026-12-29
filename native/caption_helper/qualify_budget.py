@@ -16,6 +16,28 @@ from pathlib import Path
 from native.caption_helper.qualify_assembly import validate_startup, validate_terminal
 
 
+def _unique_fields(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError('duplicate_controller_field')
+    return fields
+
+
+def _invalid_number(_value):
+    # Every numeric field in the native controller protocol is an integer.
+    raise ValueError('invalid_controller_number')
+
+
+def _controller_packet(row):
+    """Keep decoding inside the sources bound by the native CI manifest."""
+    value = json.loads(row.decode('utf-8'), object_pairs_hook=_unique_fields,
+                       parse_float=_invalid_number, parse_constant=_invalid_number)
+    if b'\\u' in row:
+        # Reject lone surrogate escapes, which have no UTF-8 encoding.
+        json.dumps(value, ensure_ascii=False).encode('utf-8')
+    return value
+
+
 class BoundedLines:
     """Nonblocking bounded reader, partial lines cannot bypass the deadline."""
     def __init__(self, stream, deadline):
@@ -33,7 +55,7 @@ class BoundedLines:
                     raise TimeoutError('noaudio_budget_timeout')
                 if b'\n' in self.pending:
                     row, self.pending = self.pending.split(b'\n', 1)
-                    return json.loads(row)
+                    return _controller_packet(row)
                 if not selector.select(remaining):
                     raise TimeoutError('noaudio_budget_timeout')
                 chunk = os.read(self.stream.fileno(), 512)
@@ -61,7 +83,8 @@ def validate_budget_terminal(started, terminal, returncode):
     """Qualification consistency only, not independent physical closure proof."""
     started = validate_startup(started)
     terminal = validate_terminal(terminal)
-    if (started is None or terminal is None or returncode != 0
+    if (started is None or terminal is None or type(returncode) is not int or returncode != 0
+            or any(pid >= 2**31 for pid in started['pids'])
             or terminal['pids'] != started['pids']
             or terminal['noaudio_exit'] != 0 or terminal['failure_stage'] != 'NONE'
             or terminal['failure_role'] != 0 or terminal['failure_code'] != 0
