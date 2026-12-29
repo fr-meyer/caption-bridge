@@ -11,6 +11,8 @@ let scheduled=[];
 const sandbox=vm.createContext({window:{},Float32Array,Uint8Array,DataView,Map,Set,Number,
   performance:{now:()=>1e6+now},atob:s=>Buffer.from(s,'base64').toString('latin1'),
   setTimeout:f=>{timers.set(++timer,f);return timer;},clearTimeout:id=>timers.delete(id)});
+// Resolve the VM's own built-ins once, avoiding proxy lookups for every PCM sample.
+vm.runInContext('const { Math, Number } = globalThis;',sandbox,{timeout:500});
 vm.runInContext(fs.readFileSync(process.argv[2],'utf8'),sandbox,{timeout:500});
 const audio={get currentTime(){return 700+now/1000;},destination:{},resume:()=>Promise.resolve(),
   createBuffer:(_ch,n,rate)=>{const data=new Float32Array(n);

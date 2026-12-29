@@ -18,6 +18,8 @@ vm.runInContext(attachmentSource,sandbox,{timeout:500});
 const install=()=>vm.runInContext('CaptionFixtureTiming.installFixtureTiming(window,{baseUrl:"http://127.0.0.1:55555/"})',sandbox);
 const bridge=install();assert.throws(install,'one attachment per document');
 assert.equal(typeof sandbox.CaptionPcmPlayer,'undefined','installer does not construct a player');
+// Resolve the VM's own built-ins once, avoiding proxy lookups for every PCM sample.
+vm.runInContext('const { Math, Number } = globalThis;',sandbox,{timeout:500});
 vm.runInContext(fs.readFileSync(process.argv[2],'utf8'),sandbox,{timeout:500});
 const native=Object.getPrototypeOf(sandbox.CaptionPcmPlayer);
 let contextsUsed=0;

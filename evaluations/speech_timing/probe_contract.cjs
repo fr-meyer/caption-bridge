@@ -13,6 +13,8 @@ async function model(source,{trace=true,resumeDelay=0,busyIndex=-1,observerFailu
     performance:{now:()=>1e6+now},
     atob:s=>{now+=processing;return Buffer.from(s,'base64').toString('latin1');},
     setTimeout:f=>{const id=++timer;timers.set(id,f);return id;},clearTimeout:id=>timers.delete(id)});
+  // Resolve the VM's own built-ins once, avoiding proxy lookups for every PCM sample.
+  vm.runInContext('const { Math, Number } = globalThis;',context,{timeout:500});
   vm.runInContext(playerSource,context,{timeout:500});
   const audio={get currentTime(){return 700+now/1000;},destination:{},
     resume:()=>resumeDelay?new Promise(resolve=>{resume={resolve,due:now+resumeDelay};}):Promise.resolve(),
