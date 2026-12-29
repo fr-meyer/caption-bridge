@@ -17,7 +17,7 @@ exercise fake process/state ownership and idempotence, not native process contro
 See [the current-candidate packet](../../docs/windows-current-candidate-acceptance.md)
 for native software execution, sanitized receipt retention and recovery.
 
-The Windows lock-byte initialization test requires Windows; the PowerShell AST test requires an installed `pwsh`. The Mac/POSIX lifecycle's missing Windows Python path is an explicit expected-failure. No browser run, physical input/output, provider request, GCP operation or GitHub/hosted CI run is performed.
+The Windows lock-byte initialization test requires Windows; the PowerShell AST test requires an installed `pwsh`. Platform-specific Python paths are asserted here. The native cooperative controller test runs separately on Windows so the subprocess allowlist stays narrow. No browser run, physical input/output, provider request, GCP operation or GitHub/hosted CI run is performed.
 
 [Ubuntu Python 3.11 job 138831198707](https://github.com/fr-meyer/caption-bridge/actions/runs/45503095745/job/138831198707)
 timed out after five seconds without showing whether PowerShell reached the parser.

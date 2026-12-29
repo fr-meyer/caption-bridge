@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import time
+from typing import TYPE_CHECKING
 
-from app.config import AppConfig
 from app.model_lifecycle import lifecycle_metadata
 from app.translation_catalogue import ModelCatalogue, alias_target_error
+
+if TYPE_CHECKING:
+    from app.config import AppConfig
 
 
 class TranslationModelCatalogue(ModelCatalogue):

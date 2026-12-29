@@ -2,6 +2,7 @@
 import io
 import json
 import os
+import plistlib
 import subprocess
 import sys
 from unittest.mock import patch
@@ -10,6 +11,7 @@ import pytest
 
 from native.caption_helper import qualify_capture_noinput as cli
 from native.caption_helper.capture_diagnostics import CaptureDiagnostics, validated_terminal
+from scripts import ci_capture_noinput_provenance as provenance
 from scripts.attended_helper_budget import Custody
 from scripts.attended_journal import Journal
 from scripts.attended_native_launch import _terminal, qualify_noinput
@@ -72,6 +74,72 @@ def test_launch_and_noinput_provenance_require_exact_role_statuses(statuses, val
             _terminal(STARTUP, value, 0, no_input=True)
         with pytest.raises(Rejected):
             checked_receipt(receipt, 0)
+
+
+@pytest.mark.parametrize("ms,valid", [(1, False), (999, False), (1000, True),
+                                      (2000, True), (2001, False)])
+def test_noinput_receipt_enforces_supported_reservation(ms, valid):
+    receipt = dict(qualification="NATIVE_CAPTURE_NOINPUT_ONLY", physical_acceptance=False,
+                   native_admission=False, terminal=terminal(), sequence=1, reserved_ms=ms)
+    if valid:
+        assert checked_receipt(receipt, 0) == receipt
+    else:
+        with pytest.raises(Rejected):
+            checked_receipt(receipt, 0)
+
+
+SANDBOX = "com.apple.security.app-sandbox"
+MICROPHONE = "com.apple.security.device.microphone"
+NETWORK = "com.apple.security.network.client"
+SIGNED_RIGHTS = plistlib.dumps({SANDBOX: True, MICROPHONE: True})
+
+
+@pytest.mark.parametrize("bad_rights", [
+    b"", PRIVATE.encode(), plistlib.dumps([]), plistlib.dumps({SANDBOX: True}),
+    plistlib.dumps({MICROPHONE: True}), plistlib.dumps({SANDBOX: True, MICROPHONE: 1}),
+    plistlib.dumps({SANDBOX: False, MICROPHONE: True}),
+    plistlib.dumps({SANDBOX: True, MICROPHONE: True, NETWORK: True}),
+    SIGNED_RIGHTS.replace(b"</dict>", b"<key>com.apple.security.app-sandbox</key><true/></dict>"),
+])
+def test_noinput_rejects_incorrect_signed_helper_entitlements(bad_rights):
+    with pytest.raises(Rejected) as error:
+        provenance.check_signed_entitlements("CaptureHelper", bad_rights)
+    assert error.value.code == "CODE_SIGNATURE"
+
+
+@pytest.mark.parametrize("unexpected", [None, *provenance.IMAGES])
+def test_noinput_snapshot_reads_actual_rights_for_every_signed_image(tmp_path, unexpected):
+    directory = tmp_path / "CaptionHelper.app/Contents/MacOS"
+    directory.mkdir(parents=True)
+    for name in provenance.IMAGES:
+        (directory / name).write_bytes(name.encode())
+    ids = ",".join(f'"{provenance.IDENTIFIERS[name]}"' for name in provenance.ROLES)
+    hashes = ",".join('"' + "a" * 40 + '"' for _ in provenance.ROLES)
+    (tmp_path / "capture_pins.h").write_text(
+        "static const char *cb_role_identifiers[]={" + ids + "};\n"
+        "static const char *cb_role_hashes[]={" + hashes + "};\n")
+    inspected = []
+
+    def codesign(arguments):
+        name = os.path.basename(arguments[-1])
+        if arguments[1] == "--verify":
+            return b"", b""
+        if arguments[1] == "-dv":
+            return b"", f"Identifier={provenance.IDENTIFIERS[name]}\nCDHash={'a' * 40}\n".encode()
+        assert arguments[1:-1] == ["--display", "--entitlements", "-", "--xml"]
+        inspected.append(name)
+        if name == unexpected:
+            return plistlib.dumps({NETWORK: True}), b""
+        return (SIGNED_RIGHTS if name == "CaptureHelper" else b""), b""
+
+    with patch.object(provenance, "tool", codesign):
+        if unexpected is None:
+            provenance.signed_snapshot(tmp_path)
+            assert inspected == list(provenance.IMAGES)
+        else:
+            with pytest.raises(Rejected) as error:
+                provenance.signed_snapshot(tmp_path)
+            assert error.value.code == "CODE_SIGNATURE"
 
 
 @pytest.mark.parametrize("pids", [[10, 11, 2**31], [10, 10, 12], [10, 11, -1]])

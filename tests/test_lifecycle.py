@@ -41,6 +41,10 @@ class FakeProcess:
 
 
 class Harness(LifecycleController):
+    # This fake process implements the POSIX hooks, even on a Windows runner.
+    # _command_lock still exercises the host OS. The native adapter has its own tests.
+    _native_windows = False
+
     def __init__(self, repo_root: Path, paths: RuntimePaths) -> None:
         super().__init__(
             repo_root,

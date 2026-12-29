@@ -24,7 +24,9 @@ off the Mac.
 
 ## Upgrade
 
-1. `make ctl-stop` and confirm `make ctl-status` reports stopped.
+1. Record the current SHA and version from `make identity` and the intended
+   translation model in an owner-only rollback note. Stop and export any active
+   session, then run `make ctl-stop` and confirm `make ctl-status` reports stopped.
 2. Fast-forward the checkout to the next reviewed commit. Do not mix local
    source edits into a live runtime tree.
 3. Run `uv sync --frozen`.
@@ -34,22 +36,37 @@ off the Mac.
 
 ## Rollback
 
-As of October 17, 2026, the published release is `v0.5.0` at
-`39ecd3e7e6eafd367877eff3b0a0ef878a17b127`. Its previous published release is
-`v0.4.0` at `84f7b48e881dec288f60aaa2209f236f8e24ae2e`.
-For an installation of a later development candidate, record the actual previous
-installed SHA separately; a published tag is not necessarily that installation's
-immediate rollback. Earlier release tags remain available.
+Use the last working **installed SHA and configuration** from the rollback
+note. The recorded Mac installation for the post-v0.6.0 candidate is
+`c974db56d84ef307fa023d0053c7d65d6d7fd524` (v0.6.0). The older Mac fallback
+is `a746f9aff65ee40ff3943d1137127378e744fae2`. The published v0.5.0 tag points
+to a different commit, `39ecd3e7e6eafd367877eff3b0a0ef878a17b127`. Confirm the
+actual local versions before switching. Keep the fallback checkout intact.
 
-For the next candidate preserve both the recorded installed build/configuration
-and immutable v0.5.0 fallback. Fresh readiness must be checked before the meeting;
-historical acceptance is not a current health check.
+1. While still running the newer version, stop and export the active session.
+   Recover unfinished journals with this version. Older builds can mislabel
+   [source-only captions](captions-only.md#export-and-rollback) and overwrite
+   recovery exports created in the same second.
+2. For every session being recovered, verify a separate folder with both
+   `transcript.txt` and `transcript.json`. Match each JSON session ID to its
+   journal and check that the text is present. A partial folder or a single
+   success notice cannot confirm that every journal was recovered. If a file
+   is missing, preserve the journals, fix the export problem and retry before
+   downgrading. Keep all transcripts and journals private.
 
-1. Stop the controller.
-2. Restore the prior Mac-local `MISTRAL_TRANSLATE_MODEL` value if the upgrade changed it. This matters when rolling back to a build with a smaller output-token limit.
-3. Check out that tag or SHA in a clean tree.
-4. Run `uv sync --frozen`.
-5. Confirm identity and the intended translation model before starting a live session.
+   If the transcript was saved but the journal update failed, use **Retry
+   Recovery Export** before stopping the service. The running service remembers
+   that folder and retries just the journal update if both files are present.
+   If either file is missing, it writes a new pair in a separate folder.
+   A full service restart loses the in-memory folder reference. An unmarked
+   journal may then export again. Compare JSON session IDs and keep both copies
+   until you have verified the saved transcript.
+3. Run `make ctl-stop` and confirm `make ctl-status` reports stopped. Use the
+   preserved installation or check out the recorded SHA in a separate clean
+   tree and run `uv sync --frozen` there. Keep existing exports and archives.
+4. Restore the prior local `MISTRAL_TRANSLATE_MODEL` override, including its
+   absence if previously unset. Verify `make identity` and `make preflight`.
+   Start on demand and confirm the displayed model before starting a session.
 
 ## Uninstall
 

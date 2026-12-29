@@ -492,10 +492,9 @@ reconnect_manager.wait_for_stream = _wait_for_stream_established
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     result = run_recovery(settings)
+    manager.set_recovery(result)
     if result.notice is not None:
-        manager.recovery_notice = result.notice
         if result.recovery_state is not None:
-            manager.recovery_state = result.recovery_state
             logger.warning(
                 "Recovery failed for session %s: %s",
                 result.notice.recovered_session_id,
@@ -507,6 +506,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
                 result.notice.recovered_session_id,
                 result.notice.export_path,
             )
+    # The lifespan coroutine stays alive until shutdown. Only the manager
+    # should retain payloads, so each resolved session can be released.
+    del result
 
     journal = SessionJournal(session_id=manager.session.id, config=settings)
     manager.set_journal(journal)
@@ -514,9 +516,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     poller.start()
     await tts_dispatcher.start()
     if settings.tts_enabled and not settings.tts_voice_id:
-        logger.warning(
-            "TTS is enabled but MISTRAL_TTS_VOICE_ID is not set; default VOICE_MAP values may be invalid for your account. "
-            "Set MISTRAL_TTS_VOICE_ID to a saved voice UUID to avoid TTS failures."
+        logger.info(
+            "Using English and French readback presets. Other supported readback "
+            "languages require MISTRAL_TTS_VOICE_ID."
         )
     translation_diagnostics = dispatcher.diagnostics_snapshot()
     logger.info("Translation timeout policy: %s",

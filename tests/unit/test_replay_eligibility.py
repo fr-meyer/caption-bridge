@@ -60,17 +60,37 @@ def test_boolean_is_not_a_caption_sequence_number(replay):
     dispatcher.enqueue_replay.assert_not_called()
 
 
-@pytest.mark.parametrize("reason", ["muted", "no_dispatcher", "idle"])
+@pytest.mark.parametrize("reason", ["muted", "no_dispatcher", "idle", "disabled"])
 def test_unavailable_replay_returns_content_free_feedback(replay, reason):
     manager, dispatcher, request = replay
     if reason == "muted":
         dispatcher._muted = True
+    elif reason == "disabled":
+        manager.config.tts_enabled = False
     elif reason == "no_dispatcher":
         manager._tts_dispatcher = None
     else:
         manager.session.status = "idle_ready"
     assert request() == [{"type": "error", "message": "tts_replay: spoken readback unavailable"}]
     dispatcher.enqueue_replay.assert_not_called()
+
+
+@pytest.mark.parametrize("override,enabled,expected", [
+    (None, True, ["en", "fr"]),
+    ("PRIVATE_VOICE", True, ["en", "fr", "de", "es", "nl", "pt", "it", "hi", "ar"]),
+    ("PRIVATE_VOICE", False, []),
+])
+def test_snapshot_discloses_only_supported_languages(replay, override, enabled, expected):
+    manager, _, _ = replay
+    manager.config.tts_enabled = enabled
+    dispatcher, _, _ = _dispatcher([], tts_enabled=enabled, tts_voice_id=override)
+    manager.set_tts_dispatcher(dispatcher)
+    snapshot = manager.get_snapshot()
+    assert snapshot["tts_supported_languages"] == expected
+    assert "PRIVATE_VOICE" not in repr(snapshot)
+    assert "en_paul_neutral" not in repr(snapshot)
+    manager.session.source_only = True
+    assert manager.get_snapshot()["tts_supported_languages"] == []
 
 
 def test_unsupported_replay_cannot_cancel_existing_speech(replay):

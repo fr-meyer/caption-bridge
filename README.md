@@ -126,6 +126,15 @@ run remains optional endurance evidence in [the Mac soak runbook](docs/mac-soak.
 The GCP-only [Gemini Live Translate spike](docs/gemini-live-spike.md) records the
 research decision and remaining evaluation; it does not change the default provider.
 
+## Choose a readback voice
+
+A configured `MISTRAL_TTS_VOICE_ID` takes priority. Without an override,
+English and French use the [Voxtral 2 preset voices](https://docs.mistral.ai/studio/audio/text-to-speech/voices)
+`en_paul_neutral` and `fr_marie_neutral`. For German, Spanish, Dutch,
+Portuguese, Italian, Hindi or Arabic, configure a compatible voice for the
+selected language. Without one the app skips speech and keeps the captions.
+A rejected voice does not trigger a switch to another speaker.
+
 ## Choose how to start
 
 | Control | Captions | Spoken readback | How long it applies |

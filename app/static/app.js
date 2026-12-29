@@ -70,6 +70,7 @@
         drawerOpen: false,
         ttsEnabled: true,
         ttsStreaming: false,
+        ttsLanguages: TTS_SUPPORTED_LANGUAGES,
         // Audio permission is document-scoped: a browser replacement must
         // require a fresh user gesture before translated speech can play.
         ttsAudioUnlocked: false,
@@ -515,6 +516,9 @@
             appState.currentTtsEpoch = msg.tts_epoch;
         }
         appState.ttsStreaming = msg.tts_streaming_playback === true;
+        // Older servers omit this field. An explicit empty list disables speech.
+        appState.ttsLanguages = msg.tts_supported_languages === undefined
+            ? TTS_SUPPORTED_LANGUAGES : readbackLanguages(msg.tts_supported_languages);
         appState.ttsPendingCount = msg.tts_queue ? msg.tts_queue.pending_count : 0;
         if (!keepPlayback) {
             appState.ttsSpeakingSeq = null;
@@ -614,7 +618,8 @@
         }
         if (!keepPlayback) {
             send({ type: "tts_mute", muted: provisional || appState.ttsMuted });
-            if (appState.ttsAudioUnlocked && !appState.ttsMuted && !appState.sourceOnly && !provisional) {
+            if (appState.ttsAudioUnlocked && !appState.ttsMuted && appState.ttsLanguages.size &&
+                !appState.sourceOnly && !provisional) {
                 send({ type: "tts_audio_enabled" });
             }
         }
@@ -725,6 +730,7 @@
         if (index === captions.length || captions[index].seq !== entry.seq) {
             captions.splice(index, 0, entry);
             prependCaptionEntry(entry, index);
+            if (!appState.ttsLanguages.has(appState.targetLanguage)) renderTtsControls();
             if (appState.status === "session_ended") renderSummary();
         }
         if (typeof entry.seq === "number") {
@@ -869,6 +875,7 @@
                 els.idleTargetSelect.value = confirmedTargetLanguage;
             }
             renderHeaderLang();
+            renderTtsControls();
             if (els.drawerLangError) {
                 els.drawerLangError.textContent = msg.message;
                 els.drawerLangError.classList.remove("hidden");
@@ -1053,6 +1060,11 @@
 
     function handleTtsError(msg) {
         if (msg.tts_epoch !== appState.currentTtsEpoch) return;
+        if (msg.reason === "invalid_voice_config" && msg.tts_supported_languages !== undefined) {
+            appState.ttsLanguages = readbackLanguages(msg.tts_supported_languages);
+            renderTtsControls();
+            renderReplayButtons();
+        }
         if (msg.kind === "replay" && els.replayNotice) {
             if (msg.reason === "queue_full" || msg.reason === "browser_backlog_full") {
                 els.replayNotice.textContent = "Replay unavailable. The speech queue is full.";
@@ -1155,6 +1167,18 @@
             typeof entry.translatedText === "string" && entry.translatedText.trim() !== "";
     }
 
+    function readbackLanguages(codes) {
+        return new Set(Array.isArray(codes) ? codes.filter(code => TTS_SUPPORTED_LANGUAGES.has(code)) : []);
+    }
+
+    function canUseSpeech() {
+        // A language switch cannot strand a replay from an earlier caption.
+        return !appState.sourceOnly && appState.ttsLanguages.size > 0 &&
+            (appState.ttsLanguages.has(appState.targetLanguage) || appState.ttsPendingCount > 0 ||
+             appState.captions.some(entry => appState.ttsLanguages.has(entry.targetLanguage) &&
+                 hasReplayTranslation(entry)));
+    }
+
     function renderReplayButtons() {
         if (!els.captionLog) return;
         var connected = !appState.ownershipBlocked && appState.connectionState === "connected" &&
@@ -1176,7 +1200,7 @@
                 reason = "Session inactive";
             } else if (!entry.targetLanguage) {
                 reason = "No target language";
-            } else if (!TTS_SUPPORTED_LANGUAGES.has(entry.targetLanguage)) {
+            } else if (!appState.ttsLanguages.has(entry.targetLanguage)) {
                 reason = "TTS not available for " + getLangLabel(entry.targetLanguage);
             } else if (appState.ttsMuted) {
                 reason = "Muted";
@@ -1190,12 +1214,18 @@
     function renderTtsControls() {
         var s = appState.status;
         var hasSession = s === "listening" || s === "reconnecting" || s === "session_ended";
+        var supported = canUseSpeech();
+        var langLabel = getLangLabel(appState.targetLanguage);
         if (els.speechBacklog) els.speechBacklog.classList.toggle("hidden", !hasSession);
         if (els.speechBacklogStatus) {
             els.speechBacklogStatus.textContent = appState.ttsCatchUpPending
                 ? "Catching up speech…"
                 : (appState.ttsMuted ? "Speech muted." :
                     "Speech: " + appState.ttsPendingCount + " clip(s) pending, including the current clip.");
+            if (!appState.sourceOnly && !appState.ttsLanguages.has(appState.targetLanguage)) {
+                els.speechBacklogStatus.textContent = "Live speech unavailable for " + langLabel + "." +
+                    (supported ? " " + els.speechBacklogStatus.textContent : "");
+            }
         }
         if (els.catchUpBtn) {
             els.catchUpBtn.disabled = appState.ttsCatchUpPending || appState.ttsMuted ||
@@ -1203,7 +1233,7 @@
         }
         var banner = els.audioEnableBanner;
         if (banner) {
-            if ((s === "listening" || s === "reconnecting" || s === "session_ended") && !appState.ttsAudioUnlocked && !appState.ttsMuted) {
+            if (hasSession && supported && !appState.ttsAudioUnlocked && !appState.ttsMuted) {
                 banner.classList.remove("hidden");
             } else {
                 banner.classList.add("hidden");
@@ -1211,12 +1241,10 @@
         }
 
         var blocked = !!audioDevices?.outputBlocked;
-        var supported = !appState.sourceOnly && TTS_SUPPORTED_LANGUAGES.has(appState.targetLanguage);
         if (els.captionsOnlyDrawer) els.captionsOnlyDrawer.disabled = appState.sourceOnly ||
             !!appState.pendingAction || (blocked && appState.captionsOnly);
         if (els.captionsOnlyIdle) els.captionsOnlyIdle.disabled = !!appState.pendingAction ||
             (blocked && appState.captionsOnly);
-        var langLabel = getLangLabel(appState.targetLanguage);
         var unsupportedTitle = "TTS not available for " + langLabel;
         var toggleTitle = supported
             ? (appState.captionsOnly ? "Turn on spoken readback" : (appState.ttsMuted ? "Unmute TTS" : "Mute TTS"))
@@ -1661,9 +1689,12 @@
     }
 
     function renderRecoveryFailureWarning() {
-        if (appState.recoveryFailure) {
+        const notice = appState.recoveryFailure;
+        if (notice) {
             els.recoveryFailureWarning.classList.remove("hidden");
-            els.recoveryFailureError.textContent = appState.recoveryFailure.error || "Unknown error";
+            const count = notice.unresolved > 1 ? notice.unresolved + " sessions need recovery. " : "";
+            els.recoveryFailureError.textContent = count + "Session " + notice.recovered_session_id +
+                " · " + (notice.error || "Unknown error");
         } else {
             els.recoveryFailureWarning.classList.add("hidden");
         }
@@ -2076,20 +2107,27 @@
         });
 
         els.retryRecoveryBtn.addEventListener("click", function () {
-            send({ type: "retry_recovery" });
+            const notice = appState.recoveryFailure;
+            if (notice && notice.action_id) {
+                send({ type: "retry_recovery", action_id: notice.action_id });
+            }
         });
 
         els.discardRecoveryBtn.addEventListener("click", function () {
-            send({ type: "discard_recovery" });
+            const notice = appState.recoveryFailure;
+            if (notice && notice.action_id &&
+                window.confirm("Discard session " + notice.recovered_session_id + " without saving it?")) {
+                send({ type: "discard_recovery", action_id: notice.action_id });
+            }
         });
 
         els.enableAudioBtn.addEventListener("click", function () {
-            if (appState.sourceOnly || appState.ttsMuted) return;
+            if (!canUseSpeech() || appState.ttsMuted) return;
             if (!audioContext) {
                 getAudioContext();
             }
             audioContext.resume().then(function () {
-                if (appState.sourceOnly || appState.ttsMuted) return;
+                if (!canUseSpeech() || appState.ttsMuted) return;
                 appState.ttsAudioUnlocked = true;
                 send({ type: "tts_audio_enabled" });
                 renderTtsControls();
@@ -2650,7 +2688,7 @@
         } catch (_) { /* storage may be unavailable */ }
         if (enabled) {
             applyLocalTtsMuteEffects();
-        } else if (appState.ttsAudioUnlocked) {
+        } else if (appState.ttsAudioUnlocked && appState.ttsLanguages.size) {
             send({ type: "tts_audio_enabled" });
         }
         send({ type: "tts_mute", muted: appState.ttsMuted });
@@ -2659,7 +2697,7 @@
     }
 
     function toggleTtsMute() {
-        if (appState.sourceOnly || audioDevices?.outputBlocked) return;
+        if (!canUseSpeech() || audioDevices?.outputBlocked) return;
         if (appState.captionsOnly) {
             setCaptionsOnlyPreference(false);
             return;

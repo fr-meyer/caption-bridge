@@ -81,6 +81,8 @@ class RuntimeState:
     @classmethod
     def from_json(cls, raw: str) -> "RuntimeState":
         data = json.loads(raw)
+        if not isinstance(data, dict):
+            raise ValueError("invalid runtime state")
         argv = data.get("argv")
         if not isinstance(argv, list) or not all(isinstance(item, str) for item in argv):
             raise ValueError("invalid argv")
@@ -185,6 +187,9 @@ def env_file_has_required_key(path: Path) -> bool:
 class LifecycleController:
     """Own one local process and refuse to signal anything it cannot identify."""
 
+    _native_windows = os.name == "nt"
+    windows_module = "app.windows_lifecycle"
+
     def __init__(
         self,
         repo_root: Path,
@@ -233,6 +238,8 @@ class LifecycleController:
 
     @property
     def python_path(self) -> Path:
+        if self._native_windows:
+            return self.repo_root / ".venv" / "Scripts" / "python.exe"
         return self.repo_root / ".venv" / "bin" / "python"
 
     @property
@@ -244,7 +251,7 @@ class LifecycleController:
             raw = self.paths.state.read_text(encoding="utf-8")
         except FileNotFoundError:
             return None, None
-        except OSError:
+        except (OSError, UnicodeError):
             return None, "unreadable"
         try:
             return RuntimeState.from_json(raw), None
@@ -295,6 +302,10 @@ class LifecycleController:
         return ProcessSnapshot(start_token=" ".join(parts[:5]), argv=argv)
 
     def _is_owned(self, state: RuntimeState) -> bool:
+        if self._native_windows:
+            from app.windows_lifecycle import owned
+
+            return owned(self, state)
         if (
             Path(state.repo_root) != self.repo_root
             or Path(state.python_path) != self.python_path
@@ -311,6 +322,21 @@ class LifecycleController:
     def _health(self, host: str, port: int) -> bool:
         if host != LOOPBACK_HOST:
             return False
+        if self._native_windows:
+            # Avoid desktop proxy settings and redirects for the owned socket check.
+            from http.client import HTTPConnection, HTTPException
+
+            connection = HTTPConnection(host, port, timeout=1)
+            try:
+                connection.request("GET", "/healthz")
+                response = connection.getresponse()
+                return response.status == 200 and json.loads(response.read(1024)) == {
+                    "service": "caption-bridge", "status": "ok",
+                }
+            except (OSError, ValueError, HTTPException):
+                return False
+            finally:
+                connection.close()
         try:
             with urllib.request.urlopen(
                 f"http://{host}:{port}/healthz", timeout=1
@@ -334,7 +360,8 @@ class LifecycleController:
             return False
         sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         try:
-            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            option = socket.SO_EXCLUSIVEADDRUSE if self._native_windows else socket.SO_REUSEADDR
+            sock.setsockopt(socket.SOL_SOCKET, option, 1)
             sock.bind((host, port))
             return True
         except OSError:
@@ -465,6 +492,11 @@ class LifecycleController:
                 healthy=self._health(state.host, state.port),
             )
         if state is not None or state_error:
+            if self._native_windows:
+                return self._result(
+                    "stale_state", "Verify the existing Windows owner before restarting.",
+                    ExitCode.STALE_STATE, False,
+                )
             self._remove_state()
 
         if not self.python_path.is_file() or not os.access(self.python_path, os.X_OK):
@@ -524,6 +556,11 @@ class LifecycleController:
                 host=LOOPBACK_HOST,
                 port=preflight.port,
             )
+
+        if self._native_windows:
+            from app.windows_lifecycle import start
+
+            return start(self, preflight.port)
 
         argv = (
             str(self.python_path),
@@ -664,6 +701,10 @@ class LifecycleController:
                 ExitCode.OK,
                 False,
             )
+        if self._native_windows:
+            from app.windows_lifecycle import stop
+
+            return stop(self, state)
         if not self._is_owned(state):
             return self._result(
                 "stale_state_not_signalled",

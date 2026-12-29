@@ -47,16 +47,12 @@ class _TTSAttemptError(Exception):
         self.chunks_emitted = chunks_emitted
 
 
-VOICE_MAP: dict[str, str] = {
-    "en": "neutral_male",
-    "fr": "fr_male",
-    "de": "de_male",
-    "es": "es_male",
-    "nl": "nl_male",
-    "pt": "pt_male",
-    "it": "it_male",
-    "hi": "hi_male",
-    "ar": "ar_male",
+# Documented Voxtral 2 presets. A saved voice takes precedence. Keep the
+# existing language boundary even if a custom voice is configured.
+VOICE_MAP: dict[str, str | None] = {
+    "en": "en_paul_neutral",
+    "fr": "fr_marie_neutral",
+    **dict.fromkeys(("de", "es", "nl", "pt", "it", "hi", "ar")),
 }
 
 
@@ -86,7 +82,7 @@ class TTSDispatcher:
         self._unmute_event: asyncio.Event = asyncio.Event()
         self._unlock_event: asyncio.Event = asyncio.Event()
         self._unmute_event.set()
-        self._voice_invalid: bool = False
+        self._invalid_voices: set[str] = set()
         # Counts include synthesized clips until the browser acknowledges playback.
         # Only sequence numbers/counts are retained here, never text or audio.
         self._pending_speech: Counter[int] = Counter()
@@ -248,6 +244,23 @@ class TTSDispatcher:
             },
         )
 
+    def _voice(self, language: str) -> str | None:
+        if not self._config.tts_enabled or language not in VOICE_MAP:
+            return None
+        return self._config.tts_voice_id or VOICE_MAP[language]
+
+    def _voice_skip_reason(self, language: str) -> str | None:
+        voice = self._voice(language)
+        if not voice:
+            return "unsupported_language"
+        if voice in self._invalid_voices:
+            return "invalid_voice_config"
+        return None
+
+    @property
+    def supported_languages(self) -> list[str]:
+        """Only the language codes may leave the dispatcher, never voice identifiers."""
+        return [lang for lang in VOICE_MAP if self._voice_skip_reason(lang) is None]
 
     def enqueue_live(self, seg: Any) -> None:
         if self._muted:
@@ -262,12 +275,13 @@ class TTSDispatcher:
             )
             return
         lang = seg.target_language or ""
-        if lang not in VOICE_MAP:
+        reason = self._voice_skip_reason(lang)
+        if reason:
             self._session_manager._emit(
                 "tts_skipped",
                 {
                     "seq": seg.seq,
-                    "reason": "unsupported_language",
+                    "reason": reason,
                     "audio_emitted": False,
                     "tts_epoch": self._tts_epoch,
                 },
@@ -335,13 +349,14 @@ class TTSDispatcher:
                 },
             )
             return
-        if language not in VOICE_MAP:
+        reason = self._voice_skip_reason(language)
+        if reason:
             self._session_manager._emit(
                 "tts_skipped",
                 {
                     "seq": seq,
                     "kind": "replay",
-                    "reason": "unsupported_language",
+                    "reason": reason,
                     "audio_emitted": False,
                     "tts_epoch": self._tts_epoch,
                 },
@@ -537,12 +552,14 @@ class TTSDispatcher:
                 error_text = str(failure.cause)
                 invalid_voice = (
                     "invalid_voice" in error_text or "Voice '" in error_text
+                    or (info is not None and info.status_code == 404 and "voice" in error_text.lower())
                 )
                 transient = is_transient_provider_error(
                     info
                 ) or is_transient_transport_error(failure.cause)
                 can_retry = (
                     transient
+                    and not invalid_voice
                     and failure.chunks_emitted == 0
                     and attempt < max_attempts
                 )
@@ -582,7 +599,9 @@ class TTSDispatcher:
                     continue
 
                 if invalid_voice:
-                    self._voice_invalid = True
+                    voice = self._voice(job.language)
+                    if voice:
+                        self._invalid_voices.add(voice)
                     reason = "invalid_voice_config"
                 elif transient and failure.chunks_emitted > 0:
                     reason = "partial_audio_interrupted"
@@ -614,6 +633,8 @@ class TTSDispatcher:
                         "chunks_emitted": failure.chunks_emitted,
                         "audio_emitted": failure.chunks_emitted > 0,
                         "tts_epoch": job.tts_epoch,
+                        **({"tts_supported_languages": self.supported_languages}
+                           if invalid_voice else {}),
                     },
                 )
                 return
@@ -623,7 +644,8 @@ class TTSDispatcher:
         try:
             if self._job_stale(job):
                 return False
-            if self._voice_invalid:
+            voice_id = self._voice(job.language)
+            if not voice_id or voice_id in self._invalid_voices:
                 self._forget_pending(job.seq, job.clip_id)
                 self._session_manager._emit(
                     "tts_skipped",
@@ -637,7 +659,6 @@ class TTSDispatcher:
                     },
                 )
                 return False
-            voice_id = self._config.tts_voice_id or VOICE_MAP[job.language]
             self._session_manager._emit(
                 "tts_speaking",
                 {

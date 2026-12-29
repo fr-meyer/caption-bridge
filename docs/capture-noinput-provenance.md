@@ -28,12 +28,17 @@ the public directory. Readback happens before and after the atomic directory ren
 
 After successful build, hash the actual four signed files: CaptureController,
 CaptureGuardianA, CaptureGuardianB and CaptureHelper. Verify each signature using
-codesign and retain only the fixed expected Identifier and CDHash. Rehash after
-verification. Read generated capture_pins.h as data, require the exact existing
+codesign and inspect the entitlements extracted from each signed executable
+before qualification. CaptureHelper must have exactly the App Sandbox and
+microphone entitlements, both Boolean true. The controller and both guardians
+must have no entitlements. A missing or changed helper permission, extra
+permission or malformed response fails the signature check. Only the fixed
+expected Identifier and CDHash accompany each image hash in the public receipt.
+Rehash after verification. Read generated capture_pins.h as data, require the exact existing
 generator format, and compare all three ordered role CDHashes with signed images.
 Only the generated file's SHA256 is retained, not its header text.
 
-Bind actual git HEAD and tree to github.sha and hash a fixed 33-file entrypoint/native
+Bind actual git HEAD and tree to github.sha and hash a fixed 34-file entrypoint/native
 input allowlist. Tracked source must be clean; every selected working file must equal
 its committed blob. The event-head SHA is declared GitHub context, not an independently
 fetched head tree; shallow checkout is unchanged. The actual checkout tree remains
@@ -49,7 +54,8 @@ owned-group/descendant closure acceptance. Both admission flags stay false.
 
 Build failure retains its real return code and source binding if obtained, with
 unknown (null) images, generated pins and qualifier fields. Partial files are never
-called verified. Malformed/missing/oversized/contradictory qualifier output produces
+called verified. A successful receipt must carry a reservation in the launcher's
+supported 1000–2000 ms range. Malformed/missing/oversized/contradictory qualifier output produces
 only fixed classifications; it is not copied. Cancellation or timeout may prevent
 any final artifact. Raw private files are never fallback upload candidates.
 

@@ -35,7 +35,7 @@ const context = {
     blockConnectionOwnership: () => { throw Error('unexpected ownership rejection'); },
     prependCaptionEntry: message => rendered.push(message.seq),
 };
-for (const name of ['render', 'clearTtsPlaybackState', 'restoreCaptionProfile',
+for (const name of ['render', 'renderTtsControls', 'clearTtsPlaybackState', 'restoreCaptionProfile',
     'restoreTerminologyState', 'populateLanguageDropdowns', 'populateModelDropdowns',
     'populateThinkingDropdowns', 'renderGlossary', 'fullRender', 'renderHeaderLang', 'renderDrawer']) {
     context[name] = nothing;
@@ -55,6 +55,8 @@ context.audioDevices = new context.window.CaptionAudioDevices({
 context.audioDevices.render = nothing; // DOM-only renderer, not refresh/snapshot/send.
 vm.runInContext(section('    function send(obj)', '    function blockConnectionOwnership'), context);
 vm.runInContext(section('    function handleConnectionLifecycle', '    // ===== 3.3 Message Handlers'), context);
+vm.runInContext(section('    const TTS_SUPPORTED_LANGUAGES', '    let audioContext'), context);
+vm.runInContext(section('    function readbackLanguages', '    function canUseSpeech'), context);
 vm.runInContext(section('    function handleSnapshot', '    function handleReadiness'), context);
 vm.runInContext(section('    function handleCaption(msg)', '    function handleExportResult'), context);
 vm.runInContext(section('    function resetSessionPreferences', '    // ===== Utility ====='), context);

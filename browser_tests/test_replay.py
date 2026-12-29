@@ -186,3 +186,60 @@ def test_replay_feedback_distinguishes_full_queue_and_skips_stale_or_live_events
         **skipped, "type": "tts_error", "reason": "provider_failure",
     })
     expect(notice).to_have_text("Replay unavailable. The caption could not be read aloud.")
+
+
+def test_replay_and_live_controls_follow_language_availability(client):
+    snapshot = _snapshot("restored")
+    snapshot["target_language"] = "de"
+    snapshot["available_target_languages"].append({"code": "de", "label": "German"})
+    snapshot["segments"][0]["target_language"] = "de"
+    snapshot["tts_supported_languages"] = ["en", "fr"]
+    emit = "msg => syntheticSockets[0].emit(msg)"
+    client.evaluate(emit, snapshot)
+    button = client.locator('.replay-btn[data-seq="1"]')
+    expect(button).to_be_disabled()
+    expect(button).to_have_accessible_name("Replay unavailable. TTS not available for German")
+    expect(client.locator("#tts-toggle-btn")).to_be_disabled()
+    expect(client.locator("#enable-audio-btn")).to_be_hidden()
+    expect(client.locator("#speech-backlog-status")).to_contain_text("Live speech unavailable for German")
+    button.dispatch_event("click")
+    assert not client.evaluate("sentCommands.some(m=>m.type==='tts_replay')")
+
+    # An earlier supported caption remains replayable after a language change.
+    snapshot["segments"].append(_caption(2))
+    client.evaluate(emit, snapshot)
+    earlier = client.locator('.replay-btn[data-seq="2"]')
+    expect(button).to_be_disabled()
+    expect(earlier).to_be_enabled()
+    expect(client.locator("#tts-toggle-btn")).to_be_enabled()
+    expect(client.locator("#enable-audio-btn")).to_be_visible()
+    earlier.click()
+
+    # A configured voice can make German available without revealing the identifier.
+    client.evaluate(emit, {**snapshot, "tts_supported_languages": ["en", "fr", "de"]})
+    expect(button).to_be_enabled()
+    button.click()
+    assert client.evaluate("sentCommands.filter(m=>m.type==='tts_replay').map(m=>m.seq)") == [2, 1]
+
+    client.evaluate(emit, {**snapshot, "tts_supported_languages": []})
+    expect(button).to_be_disabled()
+    expect(earlier).to_be_disabled()
+    expect(client.locator("#tts-toggle-btn")).to_be_disabled()
+    expect(client.locator("#enable-audio-btn")).to_be_hidden()
+
+
+def test_rejected_voice_updates_available_languages_only_in_current_epoch(client):
+    snapshot = _snapshot("restored")
+    snapshot["tts_supported_languages"] = ["en", "fr"]
+    emit = "msg => syntheticSockets[0].emit(msg)"
+    client.evaluate(emit, snapshot)
+    rejection = {
+        "type": "tts_error", "reason": "invalid_voice_config", "kind": "replay",
+        "audio_emitted": False, "tts_supported_languages": ["fr"], "seq": 1,
+    }
+    client.evaluate(emit, {**rejection, "tts_epoch": 99})
+    expect(client.locator(".replay-btn")).to_be_enabled()
+    client.evaluate(emit, {**rejection, "tts_epoch": 0})
+    expect(client.locator(".replay-btn")).to_be_disabled()
+    expect(client.locator("#enable-audio-btn")).to_be_hidden()
+    expect(client.locator("#speech-backlog-status")).to_contain_text("Live speech unavailable for English")
