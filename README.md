@@ -125,13 +125,22 @@ run remains optional endurance evidence in [the Mac soak runbook](docs/mac-soak.
 The GCP-only [Gemini Live Translate spike](docs/gemini-live-spike.md) records the
 research decision and remaining evaluation; it does not change the default provider.
 
-## Captions-only preference
+## Choose how to start
 
-Select **Captions only** before starting or in Settings during a session to keep
-spoken readback off. The choice is saved in this browser and applies to future
-sessions and page reloads. Turning it off allows spoken readback again; the browser
-still requires **Enable audio** before speech can play. The speaker button provides
-a temporary mute when captions-only mode is off.
+| Control | Captions | Spoken readback | How long it applies |
+| --- | --- | --- | --- |
+| **Start** | Source and translation | Available after enabling audio | Current session |
+| **Captions only** then **Start** | Source and translation | Off | Saved in this browser |
+| **Start source only** | Source | Off, including Replay | Current session only |
+
+**Transcription can incur charges in all three cases.** Ordinary Start also uses
+translation and requires a verified model. If your saved model is disabled,
+refresh model metadata and choose a supported model, or explicitly start source
+only. The app never substitutes another translation model automatically.
+
+The Space shortcut starts ordinary translation when focus is outside a control.
+On a focused button or settings disclosure, Space activates that control.
+See the [operator guide](docs/captions-only.md) for reconnect, export and rollback.
 
 ## Development
 
@@ -210,15 +219,10 @@ The microphone smoke test must run on the Mac because the GCP server has no audi
 uv run python -m scripts.smoke_test
 ```
 
-## Captions-only mode
+## Session preferences
 
-Choose **Captions only** before Start or in Settings to keep captions without
-spoken readback. The choice persists across sessions and browser refresh. Use the
-speaker control to turn speech back on. Transcription and translation can still
-incur provider charges. See the [operator guide](docs/captions-only.md).
-
-An unpublished [session profile draft](docs/session-profiles.md) adds explicit
-remembering of a target language and bounded caption timing choices.
+A [session profile](docs/session-profiles.md) can remember a target language
+and caption timing choices on this browser.
 
 Optional [terminology preferences](docs/terminology.md) can guide technical terms.
 Browser storage is opt-in; session exports include the terms used.
