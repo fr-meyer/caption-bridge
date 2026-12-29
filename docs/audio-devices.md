@@ -28,13 +28,23 @@ where offered; otherwise use already-permitted outputs or system/browser sound
 settings. Refresh and device inventory do not open an input stream. Browser output
 permission does not grant the native launcher microphone access.
 
+Changing outputs or opening the output chooser immediately mutes speech and
+stops queued playback. Check the selected route, then use **Unmute** when
+ready. If you chose an output before Start, unmute after starting. Use
+**Enable audio** if the browser asks. This temporary mute does not change
+the remembered **Captions only** preference.
+
 Output APIs and device exposure vary by browser and permission state. When
 selection is unsupported, speech uses system/browser default output and the
 control is disabled with guidance. Only permitted outputs are listed; use
 system/browser audio settings when an intended device is missing. Rejected
-changes leave the current route selected and show a notice. If a selected output
-disappears from the exposed inventory, speech is muted; choose a usable output
-and unmute deliberately. Captions remain available for replay.
+changes leave the current route selected and muted. The browser can report
+a device change without identifying the affected device. With an explicit
+output, speech pauses immediately while the app checks the list. Unmute
+deliberately even if the selected output is still present. If the output
+disappears or the list cannot be verified, choose a usable output again
+before unmuting. You can explicitly select **System/browser default output**.
+Captions remain available for replay.
 
 **Refresh devices** reloads native input metadata and exposed browser outputs.
 Browser device-change notifications refresh outputs when available. A removed,

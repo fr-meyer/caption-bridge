@@ -31,6 +31,7 @@ def test_native_selection_start_lock_refresh_and_new_session(page: Page, browser
     page.get_by_role("button", name="Start", exact=True).click()
     assert browser_harness.wait_for_message("start")["input_device"] == "native-b"
     start = browser_harness.wait_for_message("start")
+    assert start["tts_muted"] is True
     assert start["translation_model"] == "mistral-medium-latest"
     assert start["translation_reasoning_effort"] == "default"
     assert start["caption_profile"] == "current"
@@ -110,6 +111,50 @@ def _pcm_clip(page, clip_id, epoch, *, last=True):
                  "chunk_index": 0, "is_last": last, "data": "AAAA" * 4800})
 
 
+def test_denied_switch_stops_active_playback_before_sink_call_and_keeps_captions(
+    page: Page, browser_harness: BrowserHarness,
+):
+    browser_harness.configure("restored")
+    page.add_init_script(_SHARED_PCM_CONTEXT + """
+        window.__sinkCalls = [];
+        AudioContext.prototype.setSinkId = function(id) {
+            __sinkCalls.push({id, stopped: __nodes.every(node => node.stopped)});
+            return new Promise((_, reject) => {
+                window.__deny = () => reject(Error("PRIVATE_DETAIL"));
+            });
+        };
+    """)
+    page.goto(browser_harness.url, wait_until="domcontentloaded")
+    page.locator("#enable-audio-btn").click()
+    browser_harness.wait_for_message("tts_audio_enabled")
+    _pcm_clip(page, 1, 0)
+    page.wait_for_function("__nodes.length === 1 && __nodes[0].started")
+    _pcm_clip(page, 2, 0)
+    before = len(browser_harness.messages)
+    page.get_by_role("button", name="Settings", exact=True).click()
+    page.locator("#drawer-output-device").select_option("sink")
+    assert browser_harness.wait_for_message("tts_mute", after=before)["muted"] is True
+    assert page.evaluate("__sinkCalls") == [{"id": "sink", "stopped": True}]
+    expect(page.locator("#tts-drawer-toggle")).to_be_disabled()
+    page.locator("#captions-only-drawer").check()
+    expect(page.locator("#captions-only-drawer")).to_be_disabled()
+    page.evaluate("__deny()")
+    expect(page.locator("#drawer-audio-device-status")).to_contain_text("Output change failed")
+    expect(page.locator("#drawer-audio-device-status")).not_to_contain_text("PRIVATE")
+    expect(page.locator("#drawer-output-device")).to_have_value("")
+    expect(page.locator("#captions-only-drawer")).to_be_enabled()
+    page.get_by_role("button", name="Close settings").click()
+    _pcm_clip(page, 3, 0)
+    assert page.evaluate("__nodes.length") == 1
+    expect(page.locator(".caption-entry")).to_have_count(1)
+    expect(page.locator(".replay-btn")).to_be_disabled()
+    assert not any(m.get("type") == "tts_mute" and not m["muted"]
+                   for m in browser_harness.messages[before:])
+    page.locator("#tts-toggle-btn").click()
+    expect(page.locator(".replay-btn")).to_be_enabled()
+    assert page.evaluate("__sinkCalls.length") == 1
+
+
 @pytest.mark.parametrize("viewport", [(320, 568), (900, 480)])
 def test_idle_devices_and_start_remain_reachable_by_scroll_and_keyboard(
     page: Page, browser_harness: BrowserHarness, viewport,
@@ -158,45 +203,68 @@ def test_selected_sink_routes_pcm_replay_and_removal_cancels_every_source(
     page.locator("#drawer-output-device").select_option("sink")
     expect(page.locator("[data-audio-device-status]").last).to_contain_text("Synthetic output")
     page.get_by_role("button", name="Close settings").click()
-    _emit(page, {"type": "tts_queue", "tts_epoch": 0, "pending_count": 1})
-    _pcm_clip(page, 101, 0, last=not streaming)
+    expect(page.locator("#tts-toggle-btn")).to_have_accessible_name("Unmute translated speech")
+    page.locator("#tts-toggle-btn").click()
+    # The real dispatcher advances its epoch on the first mute for each switch.
+    _emit(page, {"type": "tts_queue", "tts_epoch": 1, "pending_count": 1})
+    _pcm_clip(page, 101, 1, last=not streaming)
     page.wait_for_function("window.__nodes.length===1 && window.__nodes[0].started")
     if streaming:
-        _emit(page, {"type": "tts_audio", "seq": 1, "clip_id": 101, "tts_epoch": 0,
+        _emit(page, {"type": "tts_audio", "seq": 1, "clip_id": 101, "tts_epoch": 1,
                      "chunk_index": 1, "is_last": True, "data": "AAAA" * 4800})
         page.wait_for_function("window.__nodes.length===2")
     assert page.evaluate("__contexts.length") == 1
     assert page.evaluate("__nodes.every(n=>n.context===__contexts[0] && n.destination===__contexts[0].destination)")
     assert page.evaluate("__contexts[0].sinkId") == "sink"
     starts = [m for m in browser_harness.messages if m.get("type") == "tts_playback_start"]
-    assert [(m["clip_id"], m["tts_epoch"]) for m in starts] == [(101, 0)]
+    assert [(m["clip_id"], m["tts_epoch"]) for m in starts] == [(101, 1)]
 
     before_removal = len(browser_harness.messages)
-    page.evaluate("__outputs=[]; __devicechange()")
-    page.wait_for_function("__nodes.every(n=>n.stopped)")
+    # Device change does not identify the removed sink. Cancel synchronously,
+    # even while the browser is still preparing its replacement inventory.
+    assert page.evaluate("""() => {
+        navigator.mediaDevices.enumerateDevices = () => new Promise(resolve => {
+            window.finishInventory = () => resolve([]);
+        });
+        __devicechange();
+        return __nodes.every(n => n.stopped);
+    }""")
+    expect(page.locator("#tts-toggle-btn")).to_be_disabled()
+    _emit(page, {"type": "tts_queue", "tts_epoch": 2, "pending_count": 0})
+    page.evaluate("finishInventory()")
+    expect(page.locator("#drawer-audio-device-status")).to_contain_text("unavailable")
     assert browser_harness.wait_for_message("tts_mute", after=before_removal)["muted"] is True
     expect(page.locator(".caption-entry")).to_have_count(1)
     assert browser_harness.message_count("tts_playback_complete") == 0
+    expect(page.locator("#tts-toggle-btn")).to_be_disabled()
 
     page.get_by_role("button", name="Settings", exact=True).click()
+    expect(page.locator("#tts-drawer-toggle")).to_be_disabled()
+    page.evaluate("navigator.mediaDevices.enumerateDevices = async () => __outputs; __devicechange()")
+    expect(page.locator("#drawer-output-device option:checked")).to_have_text("Choose an output again")
+    expect(page.locator("#tts-drawer-toggle")).to_be_disabled()
     page.locator("#drawer-output-device").select_option("")
     expect(page.locator("[data-audio-device-status]").last).to_contain_text("System/browser default")
     page.get_by_role("button", name="Close settings").click()
     page.locator("#tts-toggle-btn").click()
+    count = page.evaluate("__nodes.length")
+    _pcm_clip(page, 99, 1)  # A late packet from before removal cannot reach the fallback.
+    assert page.evaluate("__nodes.length") == count
+    _emit(page, {"type": "tts_queue", "tts_epoch": 2, "pending_count": 1})
     page.get_by_role("button", name="Catch up", exact=True).click()
     browser_harness.wait_for_message("tts_catch_up")
     expect(page.locator("#catch-up-notice")).to_contain_text("All captions kept")
     count = page.evaluate("__nodes.length")
-    _pcm_clip(page, 102, 0)  # Removed route cannot revive cancelled epoch audio.
+    _pcm_clip(page, 102, 2)  # Catch up retires the next epoch as well.
     assert page.evaluate("__nodes.length") == count
     page.locator(".replay-btn").click()
     assert browser_harness.wait_for_message("tts_replay")["seq"] == 1
-    _pcm_clip(page, 103, 1)
+    _pcm_clip(page, 103, 3)
     page.wait_for_function(f"__nodes.length==={count + 1}")
     assert page.evaluate("__contexts.length===1 && __contexts[0].sinkId===''")
     page.evaluate("__nodes.at(-1).onended()")
     complete = browser_harness.wait_for_message("tts_playback_complete")
-    assert (complete["clip_id"], complete["tts_epoch"], complete["seq"]) == (103, 1, 1)
+    assert (complete["clip_id"], complete["tts_epoch"], complete["seq"]) == (103, 3, 1)
 
 
 def test_output_discovery_uses_system_guidance_without_permission_stream(page: Page, browser_harness: BrowserHarness):
