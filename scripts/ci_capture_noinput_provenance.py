@@ -26,6 +26,7 @@ from native.caption_helper.capture_diagnostics import (  # noqa: E402
     _STAGES,
     terminal_shape_error,
 )
+from native.caption_helper.qualify_budget import valid_budget_wait_statuses  # noqa: E402
 
 IMAGES = ('CaptureController', 'CaptureGuardianA', 'CaptureGuardianB', 'CaptureHelper')
 ROLES = IMAGES[1:]
@@ -160,9 +161,7 @@ def checked_receipt(value, returncode):
     require(terminal_shape_error(terminal) is None and terminal['schema'] == 1
             and terminal['capture'] is False and terminal['capture_exit'] == 0
             and terminal['cleanup_killed'] == [0, 0, 0], 'RECEIPT_SCHEMA')
-    for index, status in enumerate(terminal['wait_status']):
-        require(status >= 0 and os.WIFEXITED(status)
-                and os.WEXITSTATUS(status) in ((71, 72) if index == 2 else (72,)), 'RECEIPT_SCHEMA')
+    require(valid_budget_wait_statuses(terminal['wait_status']), 'RECEIPT_SCHEMA')
     require(all(pid > 1 for pid in terminal['pids'])
             and integer(value['sequence'], 1, 2**63 - 1)
             and integer(value['reserved_ms'], 1, 2000), 'RECEIPT_SCHEMA')

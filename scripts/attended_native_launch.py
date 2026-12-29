@@ -15,9 +15,9 @@ import threading
 import time
 from pathlib import Path
 
-from native.caption_helper.capture_diagnostics import CaptureDiagnostics
+from native.caption_helper.capture_diagnostics import CaptureDiagnostics, terminal_shape_error
 from native.caption_helper.qualify_assembly import validate_startup
-from native.caption_helper.qualify_budget import BoundedLines
+from native.caption_helper.qualify_budget import BoundedLines, valid_budget_wait_statuses
 from scripts.attended_native_admission import MIN_CAPTURE_MS, CaptureAdmission
 from scripts.attended_native_clock import continuous_ns
 
@@ -55,24 +55,16 @@ class EmergencyStop:
 
 
 def _terminal(started, terminal, code, *, no_input):
-    keys = {'schema', 'capture_exit', 'capture', 'terminal', 'pids', 'wait_status', 'cleanup_killed'}
-    if (type(terminal) is not dict or set(terminal) != keys
-            or type(terminal['schema']) is not int or terminal['schema'] != 1
-            or type(terminal['capture']) is not bool or terminal['capture'] is no_input
-            or type(terminal['capture_exit']) is not int
+    # Match the retained receipt's shape before applying the stricter success
+    # rules. A partial startup or a diagnostic packet can never establish exit.
+    if (terminal_shape_error(terminal) is not None or terminal['schema'] != 1
+            or terminal['capture'] is no_input
             or type(code) is not int or terminal['capture_exit'] != code or code != 0
-            or terminal['terminal'] != 'HOLD' or terminal['pids'] != started['pids']
-            or type(terminal['pids']) is not list
-            or any(type(pid) is not int for pid in terminal['pids'])
-            or type(terminal['cleanup_killed']) is not list
-            or len(terminal['cleanup_killed']) != 3
-            or any(type(value) is not int or value != 0 for value in terminal['cleanup_killed'])
-            or type(terminal['wait_status']) is not list or len(terminal['wait_status']) != 3):
+            or terminal['pids'] != started['pids'] or any(pid <= 1 for pid in terminal['pids'])
+            or terminal['cleanup_killed'] != [0, 0, 0]):
         raise RuntimeError('capture_terminal_unknown_hold')
-    for index, status in enumerate(terminal['wait_status']):
-        if (type(status) is not int or status < 0 or not os.WIFEXITED(status)
-                or os.WEXITSTATUS(status) not in ((71, 72) if index == 2 else (72,))):
-            raise RuntimeError('capture_termination_unknown_hold')
+    if not valid_budget_wait_statuses(terminal['wait_status']):
+        raise RuntimeError('capture_termination_unknown_hold')
     return terminal
 
 

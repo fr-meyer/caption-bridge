@@ -207,6 +207,8 @@ class NativeBudgetSourceTests(unittest.TestCase):
         self.assertEqual(q.validate_budget_terminal(START, TERMINAL, 0), TERMINAL)
         for change in (dict(pids=[201, 202, 203]), dict(cleanup_killed=[1, 0, 0]),
                        dict(wait_status=[0, 72 << 8, 71 << 8]), dict(terminal='CLOSED'),
+                       dict(wait_status=[72 << 8, 72 << 8, (71 << 8) | 128]),
+                       dict(wait_status=[72 << 8, (72 << 8) | 65536, 71 << 8]),
                        dict(failure_stage='OWNED_REAP')):
             value = copy.deepcopy(TERMINAL)
             value.update(change)

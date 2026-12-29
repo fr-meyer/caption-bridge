@@ -45,6 +45,18 @@ class BoundedLines:
                 self.pending += chunk
 
 
+def valid_budget_wait_statuses(statuses):
+    """Require exact Darwin wait words for the two guardians and the helper.
+
+    Decoding only the exit code can discard extra high bits or a stray core flag.
+    Fault-injection modes and failure diagnostics have separate validators.
+    """
+    return (type(statuses) is list and len(statuses) == 3
+            and all(type(status) is int for status in statuses)
+            and statuses[:2] == [72 << 8, 72 << 8]
+            and statuses[2] in (71 << 8, 72 << 8))
+
+
 def validate_budget_terminal(started, terminal, returncode):
     """Qualification consistency only, not independent physical closure proof."""
     started = validate_startup(started)
@@ -55,9 +67,8 @@ def validate_budget_terminal(started, terminal, returncode):
             or terminal['failure_role'] != 0 or terminal['failure_code'] != 0
             or terminal['cleanup_killed'] != [0, 0, 0]):
         raise RuntimeError('noaudio_budget_terminal')
-    for role, status in enumerate(terminal['wait_status']):
-        if not os.WIFEXITED(status) or os.WEXITSTATUS(status) not in ((71, 72) if role == 2 else (72,)):
-            raise RuntimeError('noaudio_budget_wait_status')
+    if not valid_budget_wait_statuses(terminal['wait_status']):
+        raise RuntimeError('noaudio_budget_wait_status')
     return terminal
 
 
