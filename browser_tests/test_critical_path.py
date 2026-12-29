@@ -136,13 +136,16 @@ def test_export_and_new_session_controls(
 
 
 def test_keyboard_reachability_and_lifecycle_shortcuts(
-    page: Page, browser_harness: BrowserHarness
+    page: Page, browser_harness: BrowserHarness, browser_name: str
 ) -> None:
     _open(page, browser_harness, "idle_ready")
     expect(page.locator("#status-label")).to_have_text("Ready")
 
+    # macOS WebKit uses Option+Tab to include buttons in keyboard navigation
+    # when the default tab order is limited to form fields.
+    mac_webkit = browser_name == "webkit" and page.evaluate("navigator.platform.startsWith('Mac')")
     for _ in range(12):
-        page.keyboard.press("Tab")
+        page.keyboard.press("Alt+Tab" if mac_webkit else "Tab")
         if page.evaluate("document.activeElement && document.activeElement.id") == "start-btn":
             break
     assert page.evaluate("document.activeElement && document.activeElement.id") == "start-btn"

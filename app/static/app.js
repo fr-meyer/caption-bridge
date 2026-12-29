@@ -470,6 +470,11 @@
             state?.unused?.some(slot => slot.id === pending.id && slot.session_id === id)
         );
         const active = ["listening", "reconnecting", "session_ended"].includes(msg.status);
+        // A command-state query on this admitted socket can arrive mid-clip.
+        // Cancelling that clip would leave the server waiting for its completion.
+        const keepPlayback = appState.connectionState === "connected" && id && id === appState.sessionId &&
+            active && !appState.sourceOnly && msg.source_only !== true &&
+            msg.tts_epoch != null && msg.tts_epoch === appState.currentTtsEpoch;
         const resetConfirmed = pending?.type === "new_session" && pending.sessionId &&
             id !== pending.sessionId && (!pending.id ||
                 (matchesAction(pending, last) && last.outcome === "accepted"));
@@ -506,14 +511,15 @@
         if (msg.tts_epoch != null) {
             appState.currentTtsEpoch = msg.tts_epoch;
         }
-        // Audio is scoped to this document/epoch.
-        appState.ttsSpeakingSeq = null;
-        appState.ttsCatchUpPending = false;
         appState.ttsStreaming = msg.tts_streaming_playback === true;
         appState.ttsPendingCount = msg.tts_queue ? msg.tts_queue.pending_count : 0;
-        if (els.catchUpNotice) els.catchUpNotice.textContent = "";
-        if (els.replayNotice) els.replayNotice.textContent = "";
-        clearTtsPlaybackState(true);
+        if (!keepPlayback) {
+            appState.ttsSpeakingSeq = null;
+            appState.ttsCatchUpPending = false;
+            if (els.catchUpNotice) els.catchUpNotice.textContent = "";
+            if (els.replayNotice) els.replayNotice.textContent = "";
+            clearTtsPlaybackState(true);
+        }
 
         appState.checks = msg.checks || [];
         appState.sourcePartial = msg.source_partial || "";
@@ -603,9 +609,11 @@
             appState.ttsMuted = true;
             appState.sourceVisible = true;
         }
-        send({ type: "tts_mute", muted: provisional || appState.ttsMuted });
-        if (appState.ttsAudioUnlocked && !appState.captionsOnly && !appState.sourceOnly && !provisional) {
-            send({ type: "tts_audio_enabled" });
+        if (!keepPlayback) {
+            send({ type: "tts_mute", muted: provisional || appState.ttsMuted });
+            if (appState.ttsAudioUnlocked && !appState.captionsOnly && !appState.sourceOnly && !provisional) {
+                send({ type: "tts_audio_enabled" });
+            }
         }
 
         populateLanguageDropdowns();
@@ -810,7 +818,7 @@
             return true;
         }
         finishAction();
-        renderIdlePanel();
+        render();
         (els.sourceOnlyError?.textContent ? els.sourceOnlyError : els.idleHint).scrollIntoView?.({block: "nearest"});
         return true;
     }
@@ -1191,7 +1199,7 @@
         }
 
         var supported = !appState.sourceOnly && TTS_SUPPORTED_LANGUAGES.has(appState.targetLanguage);
-        if (els.captionsOnlyDrawer) els.captionsOnlyDrawer.disabled = appState.sourceOnly;
+        if (els.captionsOnlyDrawer) els.captionsOnlyDrawer.disabled = appState.sourceOnly || !!appState.pendingAction;
         var langLabel = getLangLabel(appState.targetLanguage);
         var unsupportedTitle = "TTS not available for " + langLabel;
         var toggleTitle = supported
@@ -1400,7 +1408,17 @@
             els.checklist.appendChild(row);
         }
 
-        els.startBtn.disabled = !!appState.pendingAction || appState.connectionState !== "connected" ||
+        // The listening event need not echo unchanged settings. Keep the submitted
+        // choices visible and fixed until we know whether this start succeeded.
+        const pending = !!appState.pendingAction;
+        [els.idleTargetSelect, els.idleModelSelect, els.idleThinkingSelect, els.captionsOnlyIdle,
+            els.glossaryTerms, els.glossaryRemember, els.glossaryClear].forEach(function (control) {
+            control.disabled = pending;
+        });
+        setCaptionProfileDisabled(pending);
+        const inputStatus = pending ? "starting" : appState.status;
+        if (audioDevices && audioDevices.status !== inputStatus) audioDevices.updateStatus(inputStatus);
+        els.startBtn.disabled = pending || appState.connectionState !== "connected" ||
             appState.status !== "idle_ready" || appState.recoveryFailure !== null;
         if (els.sourceOnlyOption && els.sourceOnlyStart) {
             els.sourceOnlyOption.classList.toggle("hidden", !appState.supportsSourceOnly);
@@ -1520,7 +1538,7 @@
         correctBtn.textContent = "Correct term";
         correctBtn.setAttribute("aria-label", "Correct term in caption " + entry.seq);
         correctBtn.disabled = !canEditTerms();
-        correctBtn.addEventListener("click", function () { openTermEditor(entry); });
+        correctBtn.addEventListener("click", function () { openTermEditor(entry, correctBtn); });
         div.appendChild(correctBtn);
 
         const replayBtn = document.createElement("button");
@@ -1571,12 +1589,12 @@
         }
     }
 
-    function setModalVisible(modal, visible, firstControl) {
+    function setModalVisible(modal, visible, firstControl, opener) {
         const wasVisible = modal.classList.contains("visible");
         if (visible === wasVisible) return;
 
         if (visible) {
-            modalReturnFocus.set(modal, document.activeElement);
+            modalReturnFocus.set(modal, opener || document.activeElement);
             modal.classList.add("visible");
             firstControl.focus();
         } else {
@@ -1593,7 +1611,7 @@
     }
 
     function renderModal() {
-        setModalVisible(els.discardModal, appState.modalVisible, els.cancelDiscard);
+        setModalVisible(els.discardModal, appState.modalVisible, els.cancelDiscard, els.newSessionBtn);
     }
 
     function renderExportFailureModal() {
@@ -1768,9 +1786,10 @@
         els.translationModelStatus.classList.toggle("hidden",
             !["listening", "reconnecting", "stopping", "session_ended"].includes(appState.status));
         if (els.drawerModelSelect) {
-            els.drawerModelSelect.disabled = appState.sourceOnly || appState.status === "session_ended";
+            const locked = appState.sourceOnly || !!appState.pendingAction;
+            els.drawerModelSelect.disabled = locked || appState.status === "session_ended";
             els.drawerThinkingSelect.disabled = els.drawerModelSelect.disabled;
-            if (els.drawerTargetSelect) els.drawerTargetSelect.disabled = !!appState.sourceOnly;
+            if (els.drawerTargetSelect) els.drawerTargetSelect.disabled = locked;
             if (els.refreshDrawerModels) els.refreshDrawerModels.disabled = !!appState.sourceOnly;
         }
     }
@@ -1857,7 +1876,7 @@
             renderHeaderLang();
             renderCaptionProfile();
         });
-        els.sessionTerms.addEventListener("click", function () { openTermEditor(null); });
+        els.sessionTerms.addEventListener("click", function () { openTermEditor(null, els.sessionTerms); });
         els.termClose.addEventListener("click", function () { els.termDialog.close(); });
         els.termDialog.addEventListener("close", restoreTermFocus);
         els.termDialog.addEventListener("keydown", trapTermFocus);
@@ -2222,7 +2241,7 @@
         renderGlossary();
     }
 
-    function openTermEditor(entry) {
+    function openTermEditor(entry, opener) {
         if (!canOpenTerms()) return;
         termContext = { captionSeq: entry ? entry.seq : null, editSource: null,
             version: terminologyState.version, language: appState.targetLanguage };
@@ -2238,7 +2257,8 @@
         els.termError.textContent = "";
         els.termError.classList.add("hidden");
         renderTermEditor();
-        modalReturnFocus.set(els.termDialog, document.activeElement);
+        // A pointer click in WebKit can leave focus on the previous control.
+        modalReturnFocus.set(els.termDialog, opener || document.activeElement);
         els.termDialog.showModal();
         (canEditTerms() ? els.termSource : els.termClose).focus();
     }
@@ -2525,6 +2545,12 @@
         renderCaptionProfile();
     }
 
+    function setCaptionProfileDisabled(disabled) {
+        els.captionTiming.disabled = disabled;
+        els.captionProfileRemember.disabled = disabled;
+        els.captionProfileClear.disabled = disabled || !savedCaptionProfile;
+    }
+
     function renderCaptionProfile() {
         const profiles = appState.availableCaptionProfiles;
         els.captionProfileEditor.classList.toggle("hidden", profiles.length === 0);
@@ -2538,9 +2564,7 @@
         });
         els.captionTiming.value = appState.captionProfileId;
         const idle = appState.status === "idle_ready" || appState.status === "idle_blocked";
-        els.captionTiming.disabled = !idle;
-        els.captionProfileRemember.disabled = !idle;
-        els.captionProfileClear.disabled = !idle || !savedCaptionProfile;
+        setCaptionProfileDisabled(!idle || !!appState.pendingAction);
         els.captionProfileHelp.textContent = captionProfileStorageNotice ||
             (selected ? selected.description : "");
         els.captionProfileSessionNote.classList.toggle("hidden", idle || !selected);

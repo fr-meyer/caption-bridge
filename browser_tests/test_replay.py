@@ -5,6 +5,7 @@ from playwright.sync_api import expect
 
 from browser_tests.conftest import _segment, _snapshot
 from browser_tests.test_connection_status import SOCKET
+from browser_tests.test_speech_catch_up import _FAKE_AUDIO
 
 pytestmark = pytest.mark.browser
 
@@ -27,6 +28,36 @@ def _caption(seq, status="done", translation="Translated"):
         "type": "caption",
         **_segment(seq, source=f"Source {seq}", translated=translation, status=status),
     }
+
+
+def test_action_snapshot_preserves_replay_and_completion_until_epoch_changes(client):
+    client.evaluate("() => {" + _FAKE_AUDIO + "}")
+    snapshot = _snapshot("restored")
+    snapshot["session_action"] = {"next": "conn-000001/1", "last": None, "unused": []}
+    client.evaluate("msg => syntheticSockets[0].emit(msg)", snapshot)
+    client.locator("#enable-audio-btn").click()
+    client.locator(".replay-btn").click()
+    clip = {"seq": 1, "clip_id": 19, "tts_epoch": 0}
+    frame = {"type": "tts_audio", **clip, "data": "AAAAAA==", "is_last": True}
+    client.evaluate("msg => syntheticSockets[0].emit(msg)", frame)
+    expect(client.locator(".caption-entry.speaking")).to_have_count(1)
+    # A state query (or a duplicate command) yields a fresh snapshot on the same socket.
+    client.evaluate("msg => syntheticSockets[0].emit(msg)", snapshot)
+    expect(client.locator(".caption-entry.speaking")).to_have_count(1)
+    assert client.evaluate("__nodes.length === 1 && !__nodes[0].stopped")
+    assert client.evaluate("sentCommands.filter(m => m.type === 'tts_audio_enabled').length") == 1
+    client.evaluate("__nodes[0].onended()")
+    assert client.evaluate("sentCommands.filter(m => m.type === 'tts_playback_complete')") == [
+        {"type": "tts_playback_complete", **clip},
+    ]
+    client.evaluate("msg => syntheticSockets[0].emit(msg)", snapshot)
+    client.evaluate("msg => syntheticSockets[0].emit(msg)", frame)
+    assert client.evaluate("__nodes.length") == 1  # Retired clip is still retired.
+    client.evaluate("msg => syntheticSockets[0].emit(msg)", {**frame, "clip_id": 20})
+    expect(client.locator(".caption-entry.speaking")).to_have_count(1)
+    client.evaluate("msg => syntheticSockets[0].emit(msg)", {**snapshot, "tts_epoch": 1})
+    assert client.evaluate("__nodes[1].stopped") is True
+    expect(client.locator(".caption-entry.speaking")).to_have_count(0)
 
 
 def test_restored_caption_survives_ordered_delivery_with_one_replay(client):

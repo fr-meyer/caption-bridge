@@ -1,4 +1,4 @@
-"""Bounded Chrome checks of production UI against synthetic WS state only."""
+"""Bounded browser checks of production UI against synthetic WS state only."""
 
 from __future__ import annotations
 
@@ -13,7 +13,9 @@ pytestmark = pytest.mark.browser
 
 
 @pytest.fixture(scope="session")
-def browser_type_launch_args(browser_type_launch_args):
+def browser_type_launch_args(browser_type_launch_args, browser_name):
+    if browser_name != "chromium":
+        return browser_type_launch_args
     return {**browser_type_launch_args, "channel": "chrome", "chromium_sandbox": True}
 
 

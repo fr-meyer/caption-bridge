@@ -65,6 +65,36 @@ def reconnect(page):
     page.evaluate("syntheticSockets[1].open()")
 
 
+@pytest.mark.parametrize("button", ["start-btn", "start-source-only"])
+def test_pending_start_locks_submitted_settings_until_server_decides(client, button):
+    emit(client, snapshot(translation_model=SMALL, translation_reasoning_effort="high",
+                          target_language="fr"))
+    client.locator("#" + button).click()
+    first, = actions(client)
+    controls = ("idle-target-select", "idle-model-select", "idle-thinking-select",
+                "drawer-target-select", "drawer-model-select", "drawer-thinking-select",
+                "captions-only-idle", "captions-only-drawer", "idle-input-device",
+                "caption-timing", "caption-profile-remember", "glossary-terms",
+                "glossary-remember", "glossary-clear")
+    emit(client, {"type": "input_devices", "available": []})
+    emit(client, {"type": "readiness", "checks": []})
+    for control in controls:
+        expect(client.locator("#" + control)).to_be_disabled()
+    emit(client, {"type": "session_action", "session_id": SESSION,
+                  "message": "Cannot start: readiness checks not passing",
+                  "session_action": {"next": FIRST + "/1", "last": outcome(first, "rejected")}})
+    for control in controls:
+        expect(client.locator("#" + control)).to_be_enabled()
+    client.locator("#start-btn").click()
+    emit(client, {"type": "status", "status": "listening", "source_only": False,
+                  "next_action": FIRST + "/2"})
+    expect(client.locator("#header-lang")).to_have_text("French")
+    expect(client.locator("#drawer-model-select")).to_have_value(SMALL)
+    expect(client.locator("#drawer-thinking-select")).to_have_value("high")
+    expect(client.locator("#drawer-model-select")).to_be_enabled()
+    expect(client.locator("#idle-input-device")).to_be_disabled()
+
+
 def test_explicit_source_only_survives_reconnect_without_speech_or_translation(client):
     emit(client, snapshot(target_language="fr", translation_model="codestral-latest",
                           available_translation_models=[{
