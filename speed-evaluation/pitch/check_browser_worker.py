@@ -45,12 +45,23 @@ def main() -> None:
                 window.webkitAudioContext = window.AudioContext;
                 HTMLMediaElement.prototype.play = denied;
                 navigator.mediaDevices.getUserMedia = denied;
+                window.releaseProbe = async (client, pending, result) => {
+                    pending.releaseInput();
+                    if (result) {
+                        result.pcm = null;
+                        result.release();
+                    }
+                    await client.drain();
+                    // This page runs one probe at a time against a shared budget.
+                    const {usedBytes, reservations} = client.memorySnapshot().budget;
+                    if (usedBytes || reservations) throw new Error("probe_reservations_remain");
+                };
             }""")
             page.add_script_tag(url=origin + "/transform-client.js")
             measurements = []
             for rate in (1.15, 1.3):
                 result = page.evaluate("""async rate => {
-                    const input = Float32Array.from({length: 48000}, (_, i) =>
+                    let input = Float32Array.from({length: 48000}, (_, i) =>
                         0.4 * Math.sin(2 * Math.PI * 440 * i / 24000));
                     let terminated = 0;
                     const client = new CaptionSpeedTransformClient(() => {
@@ -60,22 +71,29 @@ def main() -> None:
                         return worker;
                     });
                     const began = performance.now();
-                    const result = await client.run(input, rate, {epoch: 2, clipId: 4});
-                    const elapsed = performance.now() - began;
-                    let first = null, last = null, count = 0;
-                    for (let i = 3601; i < result.pcm.length - 3600; i++) {
-                        if (result.pcm[i-1] <= 0 && result.pcm[i] > 0) {
-                            const crossing = i - 1 + (-result.pcm[i-1]) /
-                                (result.pcm[i] - result.pcm[i-1]);
-                            if (first === null) first = crossing;
-                            last = crossing; count++;
+                    const pending = client.run(input, rate, {epoch: 2, clipId: 4});
+                    let result;
+                    try {
+                        result = await pending;
+                        const elapsed = performance.now() - began;
+                        let first = null, last = null, count = 0;
+                        for (let i = 3601; i < result.pcm.length - 3600; i++) {
+                            if (result.pcm[i-1] <= 0 && result.pcm[i] > 0) {
+                                const crossing = i - 1 + (-result.pcm[i-1]) /
+                                    (result.pcm[i] - result.pcm[i-1]);
+                                if (first === null) first = crossing;
+                                last = crossing; count++;
+                            }
                         }
+                        return {rate, output_samples: result.pcm.length, input_samples: input.length,
+                            input_retained: input[5] !== 0, frequency_hz: (count-1)*24000/(last-first),
+                            epoch: result.epoch, clip_id: result.clipId, worker_terminated: terminated,
+                            active_job: client.active !== null, wall_ms_including_worker_startup: elapsed,
+                            audio_api_calls: audioApiCalls};
+                    } finally {
+                        input = null;
+                        await releaseProbe(client, pending, result);
                     }
-                    return {rate, output_samples: result.pcm.length, input_samples: input.length,
-                        input_retained: input[5] !== 0, frequency_hz: (count-1)*24000/(last-first),
-                        epoch: result.epoch, clip_id: result.clipId, worker_terminated: terminated,
-                        active_job: client.active !== null, wall_ms_including_worker_startup: elapsed,
-                        audio_api_calls: audioApiCalls};
                 }""", rate)
                 assert result["output_samples"] == int(48000 / rate)
                 assert result["input_samples"] == 48000 and result["input_retained"]
@@ -94,8 +112,9 @@ def main() -> None:
                 });
                 const pending = client.run(new Float32Array(1440000), 1.3, {epoch: 2, clipId: 5});
                 client.cancel();
-                let outcome = 'unexpected_success';
-                try { await pending; } catch (error) { outcome = error.name; }
+                let outcome = 'unexpected_success', result;
+                try { result = await pending; } catch (error) { outcome = error.name; }
+                finally { await releaseProbe(client, pending, result); }
                 return {outcome, worker_terminated: terminated, active_job: client.active !== null,
                     audio_api_calls: audioApiCalls};
             }""")
