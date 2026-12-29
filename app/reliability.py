@@ -307,8 +307,9 @@ class ReliabilityTracker:
             "translation": translation,
             **self.snapshot(),
         }
-        # snapshot() already includes latency for runtime metrics;
-        # persisted records keep the same object.
+        # Keep live billing guidance out of the strict v6 history vocabulary.
+        if record["pipeline"]["asr"]["reason"] == "provider_billing":
+            record["pipeline"]["asr"]["reason"] = "provider_error"
         if not validate_session_record(record):
             raise ValueError("invalid reliability session record")
         return record
@@ -328,7 +329,9 @@ def validate_session_record(record: object) -> bool:
             return False
         if not validate_speech_snapshot(record.get("speech_playback")):
             return False
-        if not validate_pipeline_snapshot(record.get("pipeline"), legacy_v5=version == SCHEMA_VERSION_V5):
+        if not validate_pipeline_snapshot(
+            record.get("pipeline"), legacy_v5=version == SCHEMA_VERSION_V5, persisted=True
+        ):
             return False
     elif version == SCHEMA_VERSION_V4:
         if not _exact_keys(record, _SESSION_KEYS_V4):

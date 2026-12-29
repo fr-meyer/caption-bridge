@@ -197,3 +197,30 @@ def test_wrapped_sdk_handshake_timeout_gets_safe_initial_timeout_reason(monkeypa
         await asyncio.sleep(0)
         assert not module._pending_connection_cleanup
     asyncio.run(scenario())
+
+
+def test_http_402_handshake_reports_billing_before_reading_audio(monkeypatch, caplog):
+    from websockets.exceptions import InvalidStatus
+    from websockets.http11 import Response
+
+    async def scenario():
+        async def connect(**_kwargs):
+            rejection = InvalidStatus(Response(402, "PRIVATE provider details", [], b"PRIVATE"))
+            raise RuntimeError("PRIVATE SDK error") from rejection
+
+        install_client(monkeypatch, connect)
+        errors, reads = [], []
+
+        async def audio():
+            reads.append(True)
+            yield b"\x00\x00"
+
+        await module.transcribe(audio(), AppConfig(_env_file=None), on_delta=lambda _: None,
+                                on_error=errors.append)
+        assert not reads
+        assert len(errors) == 1 and errors[0].reason == "provider_billing"
+        assert "PRIVATE" not in str(errors[0]) + caplog.text
+        info = module.classify_reconnect_failure(errors[0])
+        assert info.status_code == 402 and not info.recoverable
+
+    asyncio.run(scenario())

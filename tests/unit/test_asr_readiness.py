@@ -186,12 +186,12 @@ async def wait_for(predicate, timeout=0.5):
             await asyncio.sleep(0.001)
 
 
-@pytest.mark.parametrize("failure", ["timeout", "provider_error", "done"])
+@pytest.mark.parametrize("failure", ["timeout", "provider_error", "provider_billing", "done"])
 def test_initial_failure_stops_capture_once_without_retry_and_exports(monkeypatch, tmp_path, failure):
     async def scenario():
         async def fake_transcribe(**kwargs):
-            if failure == "provider_error":
-                kwargs["on_error"](AsrStreamError("provider_error"))
+            if failure in {"provider_error", "provider_billing"}:
+                kwargs["on_error"](AsrStreamError(failure))
             elif failure == "done":
                 kwargs["on_done"]()
             else:
@@ -204,7 +204,8 @@ def test_initial_failure_stops_capture_once_without_retry_and_exports(monkeypatc
         assert manager.get_snapshot()["pipeline_diagnostics"]["capture"]["active"]
         await wait_for(lambda: manager.session.status == "session_ended")
         diag = manager.get_snapshot()["pipeline_diagnostics"]
-        expected = {"timeout": "initial_timeout", "provider_error": "provider_error", "done": "closed_before_ready"}[failure]
+        expected = {"timeout": "initial_timeout", "done": "closed_before_ready"}.get(failure, failure)
+        assert validate_pipeline_snapshot(diag)
         assert diag["asr"]["state"] == "failed"
         assert diag["asr"]["reason"] == expected
         assert diag["asr"]["errors"] == 1
@@ -215,7 +216,10 @@ def test_initial_failure_stops_capture_once_without_retry_and_exports(monkeypatc
         assert reconnect._retry_task is None
         assert manager.session.translation_model == "mistral-medium-latest"
         sessions, _, skipped = load_history(Path(manager.config.reliability_dir))
-        assert skipped == 0 and sessions[0]["pipeline"] == diag
+        persisted = deepcopy(diag)
+        if failure == "provider_billing":
+            persisted["asr"]["reason"] = "provider_error"
+        assert skipped == 0 and sessions[0]["pipeline"] == persisted
         assert manager.export()["success"]
         assert json.loads((Path(manager.session.export_path) / "transcript.json").read_text())["segments"] == []
 
