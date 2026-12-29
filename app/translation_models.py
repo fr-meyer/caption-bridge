@@ -44,10 +44,9 @@ _SOURCE_PAGES = {
     "medium": "mistral-medium-3-5-26-04", "glm": "zai-glm-5-3",
     "glm-flash": "zai-glm-5-3-flash", "deepseek-flash": "deepseek-v4-flash-1017",
 }
-# Additional currently active code/compact/audio-understanding chat families.
+# Additional currently active compact and audio-understanding chat families.
 # Identifiers and rolling aliases are literal names from their official cards.
 for _family, _page, _version, _alias in [
-    ("codestral", "codestral-25-08", "codestral-2508", "codestral-latest"),
     ("ministral-3b", "ministral-3-3b-25-12", "ministral-3b-2512", "ministral-3b-latest"),
     ("ministral-8b", "ministral-3-8b-25-12", "ministral-8b-2512", "ministral-8b-latest"),
     ("ministral-14b", "ministral-3-14b-25-12", "ministral-14b-2512", "ministral-14b-latest"),
@@ -57,12 +56,22 @@ for _family, _page, _version, _alias in [
     LIFECYCLE[_version] = {"status": "active", "family": _family, "release": 1}
     LIFECYCLE[_alias] = {"status": "active", "family": _family, "alias": _alias}
 
+# The official table lists Nov 30 deprecation and Dec 31 retirement (2026).
+# CaptionBridge excludes both now. No clock-based assumption about removal
+# or successor alias is needed. Keep the budgets for saved segment metadata.
+_CODESTRAL_IDS = ("codestral-2508", "codestral-latest")
+for _model in _CODESTRAL_IDS:
+    LIFECYCLE[_model] = {"status": "deprecated", "family": "codestral",
+                         "retirement_date": "2026-12-31"}
+LIFECYCLE["codestral-latest"]["alias"] = "codestral-latest"
+
 for _model, _evidence in LIFECYCLE.items():
-    _evidence["source"] = "https://docs.mistral.ai/models/" + _SOURCE_PAGES[_evidence["family"]]
+    if _model in _CODESTRAL_IDS or _model in {"zai-glm-5-2", "mistral-large-2512", "mistral-medium-3"}:
+        _evidence["source"] = "https://docs.mistral.ai/models"
+    else:
+        _evidence["source"] = "https://docs.mistral.ai/models/" + _SOURCE_PAGES[_evidence["family"]]
     _evidence["refresh_public"] = _evidence["status"] in {"active", "preview", "labs"}
     _evidence.update(lifecycle_metadata(_evidence["status"]))
-    if _model in {"zai-glm-5-2", "mistral-large-2512", "mistral-medium-3"}:
-        _evidence["source"] = "https://docs.mistral.ai/models"
 
 # All use the existing Mistral text-chat adapter. Third-party models are enabled
 # only with account completion_chat capability AND eligible lifecycle/privacy.
@@ -106,6 +115,14 @@ def _execution_choice(row):
     evidence = LIFECYCLE.get(row["id"], {})
     registered_status = evidence.get("status", "unknown")
     status = row.get("public_status", registered_status)
+    # A cached success cannot outrank deprecation or a confirmed retirement.
+    if row["id"] in _CODESTRAL_IDS and registered_status in {"deprecated", "retired"}:
+        status = "retired" if status == "retired" else registered_status
+        reason = row.get("reason")
+        if reason != "text_chat_not_supported":
+            reason = "lifecycle_" + status
+        return dict(row, enabled=False, public_status=status, reason=reason,
+                    **lifecycle_metadata(status))
     # A stale generic-active cache cannot override newer source-backed preview
     # exclusions. Graduation requires an explicit policy review, not consent.
     if registered_status in {"preview", "labs"}:
@@ -124,17 +141,29 @@ def _execution_choice(row):
     return row
 
 
-def available_translation_models(config: AppConfig) -> list[dict]:
+def available_translation_models(
+    config: AppConfig, *, selected_model: str | None = None
+) -> list[dict]:
     choices = [_execution_choice(row) for row in catalogue.snapshot()["models"]
                if row.get("reason") != "text_chat_not_supported"]
     # The source evidence packet expires on 2026-11-24 UTC. No retired fallback.
     if time.time() >= max(1795478400, (catalogue.public_verified_at or 0) + 604800):
-        choices = [dict(row, enabled=False, reason="public_lifecycle_evidence_expired") for row in choices]
-    if config.translate_model not in {row["id"] for row in choices}:
-        status = LIFECYCLE.get(config.translate_model, {}).get("status", "unknown")
+        for row in choices:
+            row["enabled"] = False
+            if row.get("reason") not in {"lifecycle_deprecated", "lifecycle_retired"}:
+                row["reason"] = "public_lifecycle_evidence_expired"
+    # The restored session may differ from the startup model and be absent
+    # from the account listing. Preserve its identity without enabling it.
+    present = {row["id"] for row in choices}
+    for model in dict.fromkeys((config.translate_model, selected_model)):
+        if model is None or model in present:
+            continue
+        status = LIFECYCLE.get(model, {}).get("status", "unknown")
+        if model != config.translate_model and status not in {"deprecated", "retired"}:
+            continue
         reason = "lifecycle_" + status if status != "active" else (
             "account_model_unavailable" if catalogue.fresh else "account_catalogue_unverified")
-        choices = [dict(id=config.translate_model, label=config.translate_model,
+        choices = [dict(id=model, label=model,
                         enabled=False, reason=reason, efforts=["default"],
                         **lifecycle_metadata(status))] + choices
     return choices

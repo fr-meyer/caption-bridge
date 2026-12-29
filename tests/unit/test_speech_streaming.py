@@ -5,8 +5,7 @@ import asyncio
 from copy import deepcopy
 from types import SimpleNamespace
 
-import orjson
-
+from app import json_bytes
 from app.reliability import ReliabilityTracker, validate_session_record
 from app.state import Session
 from tests.unit.test_tts import _dispatcher, _ProviderError, _segment, _Stream
@@ -85,7 +84,7 @@ def test_browser_stats_are_bounded_idempotent_private_and_history_compatible() -
     stats = record["speech_playback"]
     assert stats["request_to_first_browser_chunk"]["count"] == 2048
     assert stats["modes"]["streaming"]["clips"] == 1
-    assert b"private" not in orjson.dumps(record)
+    assert b"private" not in json_bytes.dumps(record)
     for version in (1, 2, 3):
         old = deepcopy(record)
         old.pop("speech_playback")

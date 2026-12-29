@@ -89,6 +89,10 @@ class TranslationDispatcher:
 
     # -- public API ---------------------------------------------------------
 
+    @property
+    def has_pending(self) -> bool:
+        return any(not task.done() for task in self._in_flight)
+
     def dispatch(self, segment, context_segments: list, session_id: str, target_language: str) -> None:
         # Capture before scheduling: reset/language changes cannot leak new terms
         # into work already dispatched for an earlier session.
@@ -504,6 +508,9 @@ class TranslationDispatcher:
     async def _request_translation(
         self, messages: list[dict], temperature: float
     ) -> str:
+        # Also blocks late retries and quality repairs before request creation.
+        if getattr(self._session_manager.session, "source_only", False) is True:
+            raise asyncio.CancelledError
         effort = self._request_effort.get()
         model = self._request_model.get() or self._config.translate_model
         request = dict(

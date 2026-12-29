@@ -2,6 +2,35 @@
 
 Source implementation completed in the exclusive E worktree. Not a deployment or live qualification claim. No authenticated account request, inference, capture, device operation or provider spend occurred. Only unauthenticated official public model cards were read.
 
+## December 29, 2026 update
+
+[Mistral's model table](https://docs.mistral.ai/models) lists November 30
+deprecation and December 31 retirement for both Codestral IDs. Both are
+disabled immediately. Their saved identities and historical output budgets
+remain available. A saved selection stays visible until the operator chooses
+another model. Refresh skips the old card without guessing a cutoff hour or
+automatically changing families.
+
+The nine remaining public cards changed layout. All nine returned HTTP 200
+but failed the previous header check. The new parser reads the structured
+model in the first content row of the canonical documentation page. Its
+slug, link, title, breadcrumb and publication state must agree. The expected
+API IDs must appear together in that model's `modelIds` list. Display
+aliases, sidebar items and related models cannot supply missing IDs. An
+ambiguous header or a GA status conflicting with withdrawal metadata blocks
+refresh. The previous layout and shared work limit remain supported.
+
+A public documentation refresh verified all nine cards and 18 registered
+IDs under the existing deadlines. This covers only lifecycle evidence.
+Account capability, alias resolution, terms and live performance still need
+independent verification. New IDs such as [GLM 5.4](https://docs.mistral.ai/models/zai-glm-5-4)
+stay disabled pending an execution policy review.
+
+The integrated candidate passed 85 Chromium browser cases locally. The
+[PR browser run](https://github.com/fr-meyer/caption-bridge/actions/runs/52453403324/job/162264702268)
+also passed for `f9b2349`. The browser setup errors recorded below refer to
+earlier standalone runs. Check the latest PR head before integration.
+
 ## 2026-11-24 source refresh
 
 The completed [provider evidence refresh](provider-evidence-20261124.md) supplies
@@ -24,7 +53,7 @@ Verified official cards (https://docs.mistral.ai/models/):
 | zai-glm-5-3 | zai-glm-5-3, zai-glm-5, zai-glm-latest | GA | 4096/default or high |
 | zai-glm-5-3-flash | zai-glm-5-3-flash | GA | 4096/default |
 | deepseek-v4-flash-1017 | deepseek-v4-1-flash-1017 | Public Preview | 4096/default |
-| codestral-25-08 | codestral-2508, codestral-latest | GA | 200/default |
+| [Model table](https://docs.mistral.ai/models) | codestral-2508, codestral-latest | Deprecated | unavailable |
 | ministral-3-3b-25-12 | ministral-3b-2512, ministral-3b-latest | GA | 200/default |
 | ministral-3-8b-25-12 | ministral-8b-2512, ministral-8b-latest | GA | 200/default |
 | ministral-3-14b-25-12 | ministral-14b-2512, ministral-14b-latest | GA | 200/default |
@@ -36,7 +65,7 @@ Explicit refresh runs bounded public and account metadata in parallel with sibli
 
 Execution policies are application budgets, not provider capacity or verified live latency/cost. Large uses a bounded 20-second source timeout; existing other timeout policies remain. No undocumented high effort is sent for newly included families. Account reasoning capability is required for offered high settings. Observable reasoning-only/refusal, empty capped output, partial truncated output, ordinary empty output, timeout and provider errors have distinct fixed reasons. Internal reasoning is never extracted or retained. Echoed requested aliases are not claimed as resolved versions. Future dispatch rechecks eligibility without fallback; already dispatched work preserves its identity.
 
-## Executed verification
+## Historical standalone verification
 
 - Full provider-free Python source/regression run: **715 passed, 3 skipped, 22 subtests passed**; two warnings (existing malformed-export fixture and Starlette/httpx deprecation).
 - Expanded original 20-case backend matrix now covers 11 models × 5 response states: **55 passed** (included above).
@@ -44,7 +73,7 @@ Execution policies are application budgets, not provider capacity or verified li
 - Ruff over app, tests and browser_tests; JS syntax; git diff whitespace checks: passed.
 - Browser suite attempted: **67 setup errors**, no browser assertions executed. Both ambient/default and explicit channel attempts select unavailable system Chrome. The owned downloaded Chromium also lacks host runtime libraries (glib, NSS, X11, Cairo, Pango, ALSA and others). No prohibited system installation was performed. Four new catalogue Playwright cases are collected but not claimed passed.
 
-## Remaining external evidence
+## External evidence requested at the standalone checkpoint
 
 1. Dependency-backed browser execution on the existing hosted runner, with its supported browser runtime. Exact command after the existing locked dependency/browser setup:       uv run pytest browser_tests --browser chromium -q --tb=short
 

@@ -1,5 +1,6 @@
 """Source and mocked-driver tests only. Never runs a native executable."""
 import copy
+import json
 import pathlib
 import tempfile
 import types
@@ -152,6 +153,17 @@ class BoundedReaderTests(unittest.TestCase):
             self.assertEqual(reader.line(), {'b': 2})
         self.assertEqual(fake_os.read.call_count, 2)
 
+    def test_ambiguous_or_malformed_controller_lines_rejected(self):
+        terminal = json.dumps(TERMINAL).encode()
+        for raw in (b'{"wait_status":[0,0,0],' + terminal[1:],
+                    br'{"failure":{"role":3,"\u0072ole":0}}',
+                    b'{"event":"\xff"}', '{"event":"started"}'.encode('utf-16-le'),
+                    br'{"event":"\ud800"}', b'{"code":NaN}', b'{"code":1e500}', b'{"code":0.0}'):
+            reader, selector, fake_os = self.reader([raw + b'\n'])
+            with self.subTest(raw=raw), patch.object(q.selectors, 'DefaultSelector', return_value=selector), \
+                 patch.object(q, 'os', fake_os), self.assertRaises(ValueError):
+                reader.line()
+
     def test_partial_eof_rejected(self):
         reader, selector, fake_os = self.reader([b'{', b''])
         with patch.object(q.selectors, 'DefaultSelector', return_value=selector), patch.object(q, 'os', fake_os):
@@ -207,6 +219,8 @@ class NativeBudgetSourceTests(unittest.TestCase):
         self.assertEqual(q.validate_budget_terminal(START, TERMINAL, 0), TERMINAL)
         for change in (dict(pids=[201, 202, 203]), dict(cleanup_killed=[1, 0, 0]),
                        dict(wait_status=[0, 72 << 8, 71 << 8]), dict(terminal='CLOSED'),
+                       dict(wait_status=[72 << 8, 72 << 8, (71 << 8) | 128]),
+                       dict(wait_status=[72 << 8, (72 << 8) | 65536, 71 << 8]),
                        dict(failure_stage='OWNED_REAP')):
             value = copy.deepcopy(TERMINAL)
             value.update(change)
@@ -214,6 +228,18 @@ class NativeBudgetSourceTests(unittest.TestCase):
                 q.validate_budget_terminal(START, value, 0)
         with self.assertRaises(RuntimeError):
             q.validate_budget_terminal(START, TERMINAL, -9)
+
+    def test_matching_startup_and_terminal_require_signed_pids_and_integer_exit(self):
+        for pid in (2**31, 2**63):
+            pids = [101, 102, pid]
+            with self.subTest(pid=pid), self.assertRaises(RuntimeError):
+                q.validate_budget_terminal(dict(START, pids=pids), dict(TERMINAL, pids=pids), 0)
+        pids = [101, 102, 2**31 - 1]
+        terminal = dict(TERMINAL, pids=pids)
+        self.assertEqual(q.validate_budget_terminal(dict(START, pids=pids), terminal, 0), terminal)
+        for code in (False, 0.0):
+            with self.subTest(code=code), self.assertRaises(RuntimeError):
+                q.validate_budget_terminal(START, TERMINAL, code)
 
 
 if __name__ == '__main__':

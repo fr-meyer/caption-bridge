@@ -223,6 +223,21 @@ header .title {
     background: #3b5cd4;
 }
 
+#source-only-option {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+    width: min(100%, 420px);
+    text-align: center;
+}
+
+#source-only-option.hidden { display: none; }
+#source-only-note { color: var(--text-muted); }
+#source-only-error { color: var(--yellow); }
+#source-only-error:empty { display: none; }
+#start-source-only { padding: 10px 20px; }
+
 .idle-hint {
     font-size: 13px;
     color: var(--text-dim);
@@ -263,6 +278,7 @@ header .title {
     border-left: 3px solid var(--accent);
 }
 
+.caption-source.source-only,
 .caption-translated {
     font-size: var(--caption-font-size);
     font-weight: 500;

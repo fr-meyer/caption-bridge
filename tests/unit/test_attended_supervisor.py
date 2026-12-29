@@ -89,18 +89,21 @@ class SupervisorTests(unittest.TestCase):
     def run_case(self, mode):
         j = self.journal()
         reader, writer = os.pipe()
+        # The watchdog starts before Popen. A cold child launch can consume
+        # 50 ms on its own, masking the queued control event in these tests.
+        reserved_ms = 50 if mode == 'deadline' else 1000
         try:
             if mode == 'stop':
                 os.write(writer, b'STOP')
             if mode == 'controller_eof':
                 os.close(writer)
                 writer = None
-            result = supervise(j, CANDIDATE, PROOF, 50, reader)
+            result = supervise(j, CANDIDATE, PROOF, reserved_ms, reader)
             self.assertEqual(result['outcome'], mode)
             self.assertTrue(result['child_terminal'])
             self.assertFalse(result['native_admission'])
             self.assertIsNone(j.active)
-            self.assertEqual(j.charged, 50)
+            self.assertEqual(j.charged, reserved_ms)
         finally:
             os.close(reader)
             if writer is not None:
@@ -114,6 +117,19 @@ class SupervisorTests(unittest.TestCase):
 
     def test_real_owned_child_controller_eof(self):
         self.run_case('controller_eof')
+
+    def test_overdue_child_start_still_immediately_hits_deadline(self):
+        # Never buy more time by moving the watchdog start past child launch.
+        spawn = subprocess.Popen
+        with patch('scripts.attended_supervisor.time') as clock:
+            clock.monotonic.return_value = 0
+
+            def delayed_launch(*args, **kwargs):
+                clock.monotonic.return_value = 0.060
+                return spawn(*args, **kwargs)
+
+            with patch('scripts.attended_supervisor.subprocess.Popen', delayed_launch):
+                self.run_case('deadline')
 
     def test_unknown_cleanup_stays_reserved(self):
         j = self.journal()

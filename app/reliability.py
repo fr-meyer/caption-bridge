@@ -9,8 +9,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 from uuid import uuid4
 
-import orjson
-
+from app import json_bytes
 from app.latency import LatencyTracker, validate_latency_snapshot
 from app.pipeline_diagnostics import PipelineDiagnostics, validate_pipeline_snapshot
 from app.speech_metrics import SpeechPlaybackMetrics, validate_speech_snapshot
@@ -279,7 +278,7 @@ class ReliabilityTracker:
         else:
             duration_ms = 0
         translation = {
-            "total": len(session.segments),
+            "total": sum(s.translation_status != "source_only" for s in session.segments),
             "done": sum(s.translation_status == "done" for s in session.segments),
             "failed": sum(s.translation_status == "failed" for s in session.segments),
             "timed_out": sum(
@@ -421,7 +420,7 @@ def _atomic_write(root: Path, filename: str, record: dict[str, Any]) -> Path:
     target = root / filename
     temporary = root / f".{filename}.{uuid4().hex}.tmp"
     try:
-        temporary.write_bytes(orjson.dumps(record, option=orjson.OPT_INDENT_2))
+        temporary.write_bytes(json_bytes.dumps(record, indent=2))
         temporary.replace(target)
     finally:
         temporary.unlink(missing_ok=True)
@@ -468,7 +467,7 @@ def load_history(root: Path) -> tuple[list[dict[str, Any]], list[dict[str, Any]]
         *((p, validate_soak_record, soaks) for p in root.glob("soak-*.json")),
     ):
         try:
-            payload = orjson.loads(path.read_bytes())
+            payload = json_bytes.loads(path.read_bytes())
         except Exception:
             skipped += 1
             continue

@@ -47,6 +47,10 @@ async def endurance(cycles, cycle, *, clock=time.monotonic,
         if "failure_type" in report:
             break
     report["wall_seconds"] = clock() - started
+    # Include the last scheduling gap in the same aggregate deadline as the
+    # recorded wall time. Preserve any earlier, more specific failure.
+    if report["wall_seconds"] >= total_timeout:
+        report.setdefault("failure_type", "TimeoutError")
     report["passed"] = report["completed_cycles"] == cycles and "failure_type" not in report
     return report
 

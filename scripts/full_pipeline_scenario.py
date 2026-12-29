@@ -16,11 +16,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-import orjson
-
 import app.reconnect as reconnect_module
 import app.ws as ws_module
-from app import translation_models
+from app import json_bytes, translation_models
 from app.boundary import BoundaryDetector
 from app.config import AppConfig
 from app.journal import SessionJournal
@@ -162,7 +160,7 @@ class _FakeWebSocket:
         self.disconnected.set()
 
     async def send_bytes(self, payload: bytes) -> None:
-        event = orjson.loads(payload)
+        event = json_bytes.loads(payload)
         self.sent.append(event)
         if event.get("type") == "session_snapshot":
             self.snapshot_sent.set()
@@ -464,7 +462,7 @@ async def run_full_pipeline_scenario() -> FullPipelineReport:
                 raise RuntimeError("synthetic export failed")
             export_path = Path(export_result["path"])
             export_files = sorted(path.name for path in export_path.iterdir())
-            export_payload = orjson.loads(
+            export_payload = json_bytes.loads(
                 (export_path / "transcript.json").read_bytes()
             )
             export_statuses = [
@@ -472,7 +470,7 @@ async def run_full_pipeline_scenario() -> FullPipelineReport:
                 for segment in export_payload["segments"]
             ]
             journal_records = [
-                orjson.loads(line)
+                json_bytes.loads(line)
                 for line in journal._path.read_bytes().splitlines()
                 if line.strip()
             ]

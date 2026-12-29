@@ -57,6 +57,9 @@
         <small id="catch-up-help">Stop current speech and skip pending clips. Captions stay available.</small>
     </div>
     <p id="catch-up-notice" class="speech-catch-up-notice" role="status" aria-live="polite"></p>
+    <div role="status" aria-live="polite" aria-atomic="true">
+        <p id="replay-notice" class="speech-catch-up-notice"></p>
+    </div>
 
     <div id="provider-notice" class="provider-notice hidden" role="status">
         <div class="provider-notice-content">
@@ -123,6 +126,11 @@
             <small id="idle-audio-device-status" data-audio-device-status role="status"></small>
         </div>
         <button id="start-btn" class="start-btn" disabled>Start</button>
+        <div id="source-only-option" class="hidden">
+            <button id="start-source-only" class="btn-secondary" type="button" aria-describedby="source-only-note" disabled>Start source only</button>
+            <small id="source-only-note">No translation or spoken readback for this session. Transcription may still incur charges. The Space shortcut starts normal translation.</small>
+            <span id="source-only-error" role="alert"></span>
+        </div>
         <div id="idle-hint" class="idle-hint">Resolve checklist blockers to enable Start.</div>
     </div>
 

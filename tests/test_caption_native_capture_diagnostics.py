@@ -13,6 +13,7 @@ from native.caption_helper.capture_diagnostics import CaptureDiagnostics, valida
 from scripts.attended_helper_budget import Custody
 from scripts.attended_journal import Journal
 from scripts.attended_native_launch import _terminal, qualify_noinput
+from scripts.ci_capture_noinput_provenance import Rejected, checked_receipt
 
 PRIVATE = "PRIVATE_AUDIO_TRANSCRIPT_ENV_ARGV_PATH_SECRET"
 STARTUP = dict(event="started", pids=[10, 11, 12])
@@ -47,6 +48,40 @@ def test_normal_terminal_shape_is_observation_not_acceptance_and_is_copied():
     assert receipt["pids_match_startup"] is True
     value["wait_status"][0] = 9
     assert receipt["native_terminal"]["wait_status"][0] == 72 << 8
+
+
+@pytest.mark.parametrize("statuses,valid", [
+    ([72 << 8, 72 << 8, 71 << 8], True),
+    ([72 << 8] * 3, True),
+    ([71 << 8, 72 << 8, 72 << 8], False),
+    ([72 << 8, (72 << 8) | 128, 71 << 8], False),
+    ([72 << 8, 72 << 8, (72 << 8) | 65536], False),
+    ([72 << 8, 72 << 8, (71 << 8) | 128], False),
+    ([72 << 8, 72 << 8, 1 << 64], False),
+    ([72 << 8, 72 << 8, 18432.0], False),
+])
+def test_launch_and_noinput_provenance_require_exact_role_statuses(statuses, valid):
+    value = terminal(wait_status=statuses)
+    receipt = dict(qualification="NATIVE_CAPTURE_NOINPUT_ONLY", physical_acceptance=False,
+                   native_admission=False, terminal=value, sequence=1, reserved_ms=2000)
+    if valid:
+        assert _terminal(STARTUP, value, 0, no_input=True) == value
+        assert checked_receipt(receipt, 0) == receipt
+    else:
+        with pytest.raises(RuntimeError):
+            _terminal(STARTUP, value, 0, no_input=True)
+        with pytest.raises(Rejected):
+            checked_receipt(receipt, 0)
+
+
+@pytest.mark.parametrize("pids", [[10, 11, 2**31], [10, 10, 12], [10, 11, -1]])
+def test_matching_startup_cannot_validate_invalid_role_pids(pids):
+    value = terminal(pids=pids)
+    with pytest.raises(RuntimeError):
+        _terminal(dict(STARTUP, pids=pids), value, 0, no_input=True)
+    with pytest.raises(Rejected):
+        checked_receipt(dict(qualification="NATIVE_CAPTURE_NOINPUT_ONLY", physical_acceptance=False,
+                             native_admission=False, terminal=value, sequence=1, reserved_ms=2000), 0)
 
 
 @pytest.mark.parametrize("changes", [dict(capture_exit=70), dict(cleanup_killed=[0, 0, 1]),

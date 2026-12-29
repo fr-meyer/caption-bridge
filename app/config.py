@@ -7,7 +7,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class AppConfig(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")
 
-    mistral_api_key: str = ""
+    mistral_api_key: str = Field(default="", repr=False)
     transcribe_model: str = Field(
         default="voxtral-mini-transcribe-realtime-2602",
         validation_alias="MISTRAL_TRANSCRIBE_MODEL",

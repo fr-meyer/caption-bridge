@@ -7,8 +7,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-import orjson
-
+from app import json_bytes
 from app.config import AppConfig
 from app.exporter import export_session
 from app.glossary import Glossary, TerminologyRevision, parse_glossary
@@ -39,10 +38,10 @@ class SessionJournal:
         record["ts"] = datetime.now(timezone.utc).isoformat()
         record["session_id"] = self._session_id
         with self._path.open("ab") as f:
-            f.write(orjson.dumps(record) + b"\n")
+            f.write(json_bytes.dumps(record) + b"\n")
 
-    def record_session_started(self) -> None:
-        self._write({"type": "session_started"})
+    def record_session_started(self, *, source_only: bool = False) -> None:
+        self._write({"type": "session_started", **({"source_only": True} if source_only else {})})
 
     def record_caption_profile(self, profile: CaptionProfile) -> None:
         self._write({"type": "session_caption_profile", "caption_profile": profile.model_dump(mode="json")})
@@ -66,6 +65,7 @@ class SessionJournal:
     def record_segment_created(self, seg: Segment) -> None:
         self._write({
             "type": "segment_created",
+            **({"source_only": True} if seg.translation_status == "source_only" else {}),
             "seq": seg.seq,
             "source_text": seg.source_text,
             "segment_kind": seg.segment_kind,
@@ -133,7 +133,7 @@ def run_recovery(config: AppConfig) -> RecoveryResult:
     for journal_file in journal_dir.glob("*.jsonl"):
         try:
             records = [
-                orjson.loads(line)
+                json_bytes.loads(line)
                 for line in journal_file.read_bytes().splitlines()
                 if line.strip()
             ]
@@ -156,6 +156,7 @@ def run_recovery(config: AppConfig) -> RecoveryResult:
 
             if rec_type == "session_started":
                 session.started_at = datetime.fromisoformat(rec["ts"])
+                session.source_only = rec.get("source_only") is True
 
             elif rec_type == "session_caption_profile":
                 try:
@@ -201,7 +202,7 @@ def run_recovery(config: AppConfig) -> RecoveryResult:
 
             elif rec_type == "translation_requested":
                 seg = segments_by_seq.get(rec.get("seq"))
-                if seg is not None:
+                if seg is not None and seg.translation_status != "source_only":
                     try:
                         metadata = Segment.model_validate({
                             **seg.model_dump(),
@@ -233,13 +234,18 @@ def run_recovery(config: AppConfig) -> RecoveryResult:
                     translation_reasoning_effort=rec.get("translation_reasoning_effort"),
                     translation_max_tokens=rec.get("translation_max_tokens"),
                     translation_prompt_version=rec.get("translation_prompt_version"),
-                    translation_status="pending",
+                    translation_status=(
+                        "source_only" if session.source_only or rec.get("source_only") is True
+                        else "pending"
+                    ),
                 )
+                if seg.translation_status == "source_only":
+                    session.source_only = True
                 segments_by_seq[seg.seq] = seg
 
             elif rec_type == "translation_updated":
                 seg = segments_by_seq.get(rec["seq"])
-                if seg is not None:
+                if seg is not None and seg.translation_status != "source_only":
                     seg.translated_text = rec.get("translated_text")
                     seg.target_language = rec.get("target_language")
                     seg.translation_status = rec.get("translation_status", "pending")

@@ -96,3 +96,32 @@ test('status uses metadata label; independent experimental warning persists unti
   context.renderModelSelectors();
   assert.match(els.idleModelHelp.textContent, /Account metadata not current; refresh required/);
 });
+
+for (const status of ['deprecated', 'retired']) {
+  test('a saved Codestral choice stays selected after refresh when ' + status, () => {
+    const idle = selector(), drawer = selector();
+    const help = () => ({classList: {toggle() {}}});
+    const els = {idleModelSelect: idle, drawerModelSelect: drawer, drawerThinkingSelect: {},
+      idleModelHelp: help(), drawerModelHelp: help(), translationModelStatus: help()};
+    const state = {translationModel: 'codestral-latest', status: 'idle_ready'};
+    const context = {appState: state, els, document: {createElement() { return {}; }},
+      populateThinkingDropdowns() {}};
+    vm.createContext(context);
+    vm.runInContext(code('handleMessage') + code('populateModelDropdowns') +
+      code('renderModelSelectors'), context);
+    context.handleMessage({type: 'translation_catalogue', translation_catalogue: {fresh: true},
+      available_translation_models: [
+        {id: 'mistral-large-latest', label: 'Large', enabled: true},
+        {id: 'codestral-latest', label: 'Codestral', enabled: false, reason: 'lifecycle_' + status}]});
+    for (const select of [idle, drawer]) {
+      assert.equal(select.value, 'codestral-latest');
+      assert.equal(select.children[1].disabled, true);
+      assert.equal(select.children[0].disabled, false);
+    }
+    assert.equal(state.translationModel, 'codestral-latest');
+    for (const element of [els.idleModelHelp, els.drawerModelHelp]) {
+      assert.match(element.textContent, new RegExp('model is ' + status, 'i'));
+      assert.match(element.textContent, /choose an available model/i);
+    }
+  });
+}

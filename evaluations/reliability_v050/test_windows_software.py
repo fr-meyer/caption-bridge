@@ -122,21 +122,63 @@ def test_mac_lifecycle_does_not_yet_implement_windows_native_python_path(tmp_pat
     assert controller.python_path == tmp_path / ".venv" / "Scripts" / "python.exe"
 
 
+def _check_powershell_ast():
+    # Include a cold .NET startup in the process budget. Keep one invocation
+    # and require explicit evidence that parsing completed without errors.
+    command = """
+        $ErrorActionPreference = 'Stop'
+        [Console]::Out.Write('BEGIN')
+        $tokens = $errors = $null
+        $ast = [System.Management.Automation.Language.Parser]::ParseFile(
+            $env:CAPTION_PS_AST_SOURCE, [ref]$tokens, [ref]$errors)
+        if ($null -eq $ast -or $errors.Count) { exit 1 }
+        [Console]::Out.Write('OK')
+    """
+    try:
+        result = subprocess.run(
+            ["pwsh", "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", command],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            timeout=20,
+            env=dict(os.environ, CAPTION_PS_AST_SOURCE=str(NEW),
+                     POWERSHELL_TELEMETRY_OPTOUT="1", POWERSHELL_UPDATECHECK="Off"),
+        )
+    except subprocess.TimeoutExpired as error:
+        stage = {b"BEGIN": "started", b"BEGINOK": "parsed"}.get(error.stdout, "unconfirmed")
+        pytest.fail(f"PowerShell AST check timed out (stage={stage})", pytrace=False)
+    if result.returncode or result.stdout != b"BEGINOK":
+        pytest.fail("PowerShell AST check failed or incomplete", pytrace=False)
+
+
 @pytest.mark.skipif(
     shutil.which("pwsh") is None,
     reason="PowerShell runtime not installed; no Windows execution claimed",
 )
 def test_powershell_ast_parse_only():
-    result = subprocess.run(
-        [
-            "pwsh",
-            "-NoProfile",
-            "-Command",
-            "$tokens=$null;$errors=$null;[System.Management.Automation.Language.Parser]::ParseFile($env:CAPTION_PS_AST_SOURCE,[ref]$tokens,[ref]$errors)|Out-Null;if($errors.Count){exit 1}",
-        ],
-        capture_output=True,
-        text=True,
-        timeout=5,
-        env=dict(os.environ, CAPTION_PS_AST_SOURCE=str(NEW)),
-    )
-    assert result.returncode == 0
+    _check_powershell_ast()
+
+
+@pytest.mark.parametrize("status, output", [(1, b"BEGINOK"), (0, b""), (0, b"BEGIN")])
+def test_powershell_ast_requires_successful_completion(monkeypatch, status, output):
+    def incomplete(argv, **kwargs):
+        return subprocess.CompletedProcess(argv, status, stdout=output)
+
+    monkeypatch.setattr(subprocess, "run", incomplete)
+    with pytest.raises(pytest.fail.Exception, match="failed or incomplete"):
+        _check_powershell_ast()
+
+
+def test_powershell_ast_timeout_remains_bounded_and_fatal(monkeypatch):
+    calls = []
+
+    def stalled(argv, **kwargs):
+        calls.append(argv)
+        assert "-NonInteractive" in argv and "-NoProfile" in argv
+        assert kwargs["stdin"] == subprocess.DEVNULL and kwargs["timeout"] == 20
+        raise subprocess.TimeoutExpired(argv, kwargs["timeout"], output=b"BEGIN")
+
+    monkeypatch.setattr(subprocess, "run", stalled)
+    with pytest.raises(pytest.fail.Exception, match="timed out .*stage=started"):
+        _check_powershell_ast()
+    assert len(calls) == 1

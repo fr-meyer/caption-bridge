@@ -6,8 +6,7 @@ from collections import Counter
 from datetime import datetime
 from pathlib import Path
 
-import orjson
-
+from app import json_bytes
 from app.config import AppConfig
 from app.state import Segment, Session
 
@@ -19,8 +18,19 @@ def export_session(session: Session, config: AppConfig, recovery: bool = False) 
     """
     timestamp_str = datetime.now().strftime("%Y-%m-%d_%H%M%S")
     base = config.recovery_export_dir if recovery else config.export_dir
-    export_dir = Path(base) / timestamp_str
-    export_dir.mkdir(parents=True, exist_ok=True)
+    # Multiple journals can be recovered in one second. Reserve a new
+    # directory atomically even if two exporters are running concurrently.
+    Path(base).mkdir(parents=True, exist_ok=True)
+    for index in range(10000):
+        suffix = f"-cb{index:04d}" if index else ""
+        export_dir = Path(base) / (timestamp_str + suffix)
+        try:
+            export_dir.mkdir(mode=0o700)
+        except FileExistsError:
+            continue
+        break
+    else:
+        raise FileExistsError("No free transcript directory for this timestamp.")
 
     if recovery:
         for seg in session.segments:
@@ -69,6 +79,9 @@ def _write_transcript_txt(export_dir: Path, session: Session) -> None:
             else seg.source_text
         )
 
+        if seg.translation_status == "source_only":
+            lines.append(f"{prefix}{korean_line}\n")
+            continue
         translated_line = (
             seg.translated_text
             if seg.translated_text is not None and seg.translation_status == "done"
@@ -98,6 +111,8 @@ def _compute_quality_summary(session: Session) -> dict:
 
     return {
         "total_segments": len(session.segments),
+        **({"source_only": sum(seg.translation_status == "source_only" for seg in session.segments)}
+           if session.source_only else {}),
         "done": sum(1 for seg in session.segments if seg.translation_status == "done"),
         "failed": sum(1 for seg in session.segments if seg.translation_status == "failed"),
         "timed_out": sum(
@@ -131,6 +146,7 @@ def _write_transcript_json(
 ) -> None:
     data = {
         "session_id": session.id,
+        **({"source_only": True} if session.source_only else {}),
         "source_language": session.source_language,
         "target_language": session.target_language,
         "translation_model_at_export": session.translation_model,
@@ -185,5 +201,5 @@ def _write_transcript_json(
         "quality_summary": _compute_quality_summary(session),
     }
     (export_dir / "transcript.json").write_bytes(
-        orjson.dumps(data, option=orjson.OPT_INDENT_2)
+        json_bytes.dumps(data, indent=2)
     )

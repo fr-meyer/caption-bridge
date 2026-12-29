@@ -6,14 +6,19 @@ const {ChunkTimingProbe}=require('./browser_probe.cjs');
 const playerSource=fs.readFileSync(process.argv[2],'utf8');
 const fixtures=JSON.parse(fs.readFileSync(process.argv[3],'utf8'));
 const results=[];
+// All runs are serial. Compile the player once, keeping a fresh clock, timer set,
+// audio sink, probe and player instance for each observed and unobserved run.
+const context=vm.createContext({window:{},Float32Array,Uint8Array,DataView,Map,Set,Number});
+// Resolve the VM's own built-ins once, avoiding proxy lookups for every PCM sample.
+vm.runInContext('const { Math, Number } = globalThis;',context,{timeout:500});
+vm.runInContext(playerSource,context,{timeout:500});
 async function model(source,{trace=true,resumeDelay=0,busyIndex=-1,observerFailure=false,readonlyStart=false}={}){
   let now=0,timer=0,resume=null,processing=0,starts=0,completes=0;
   const timers=new Map(),nodes=[],errors=[],stats=[];
-  const context=vm.createContext({window:{},Float32Array,Uint8Array,DataView,Map,Set,Number,
+  Object.assign(context,{
     performance:{now:()=>1e6+now},
     atob:s=>{now+=processing;return Buffer.from(s,'base64').toString('latin1');},
     setTimeout:f=>{const id=++timer;timers.set(id,f);return id;},clearTimeout:id=>timers.delete(id)});
-  vm.runInContext(playerSource,context,{timeout:500});
   const audio={get currentTime(){return 700+now/1000;},destination:{},
     resume:()=>resumeDelay?new Promise(resolve=>{resume={resolve,due:now+resumeDelay};}):Promise.resolve(),
     createBuffer:(_ch,n,rate)=>{const data=new Float32Array(n);return {duration:n/rate,getChannelData:()=>data};},

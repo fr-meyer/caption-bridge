@@ -7,8 +7,7 @@ from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-import orjson
-
+from app import json_bytes
 from app.config import AppConfig
 from app.reliability import (
     ReliabilityTracker,
@@ -155,7 +154,7 @@ def test_tracker_reduces_events_to_content_free_aggregates() -> None:
         "path",
     }
     assert _all_keys(record).isdisjoint(forbidden)
-    serialized = orjson.dumps(record)
+    serialized = json_bytes.dumps(record)
     assert b"private" not in serialized
     assert b"provider_body" not in serialized
 
@@ -248,7 +247,7 @@ def test_session_export_writes_separate_reliability_record(tmp_path: Path) -> No
     assert result["success"] is True
     reliability_files = list(Path(config.reliability_dir).glob("session-*.json"))
     assert len(reliability_files) == 1
-    payload = orjson.loads(reliability_files[0].read_bytes())
+    payload = json_bytes.loads(reliability_files[0].read_bytes())
     assert validate_session_record(payload)
     assert payload["export"]["outcome"] == "succeeded"
     assert Path(result["path"]).parent == Path(config.export_dir)
@@ -271,10 +270,10 @@ def test_failed_export_and_discard_are_recorded_without_error_text(
     assert result["success"] is False
     failed_path = next(Path(config.reliability_dir).glob("session-*.json"))
     assert b"private provider response" not in failed_path.read_bytes()
-    assert orjson.loads(failed_path.read_bytes())["export"]["outcome"] == "failed"
+    assert json_bytes.loads(failed_path.read_bytes())["export"]["outcome"] == "failed"
 
     discarded = SessionManager(config)
     discarded_id = discarded.session.id
     asyncio.run(discarded.reset())
     discarded_path = Path(config.reliability_dir) / f"session-{discarded_id}.json"
-    assert orjson.loads(discarded_path.read_bytes())["export"]["outcome"] == "discarded"
+    assert json_bytes.loads(discarded_path.read_bytes())["export"]["outcome"] == "discarded"

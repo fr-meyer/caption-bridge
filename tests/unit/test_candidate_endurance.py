@@ -131,6 +131,17 @@ class EnduranceTests(unittest.TestCase):
         self.assertEqual(report["failure_type"], "TimeoutError")
         self.assertEqual(report["completed_cycles"], 0)
 
+    def test_total_timeout_includes_final_wall_clock_sample(self):
+        for elapsed in (1, 1.2):
+            with self.subTest(elapsed=elapsed):
+                clock = Mock(side_effect=[0, 0, 0.9, elapsed])
+                report = asyncio.run(endurance(1, AsyncMock(return_value=True),
+                                               clock=clock, total_timeout=1))
+                self.assertFalse(report["passed"])
+                self.assertEqual(report["completed_cycles"], 1)
+                self.assertEqual(report["wall_seconds"], elapsed)
+                self.assertEqual(report["failure_type"], "TimeoutError")
+
     def test_total_timeout_stops_before_next_cycle(self):
         now = [0.0]
 
