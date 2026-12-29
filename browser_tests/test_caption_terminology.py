@@ -10,14 +10,13 @@ from copy import deepcopy
 from pathlib import Path
 
 import httpx
-import orjson
 import pytest
 import uvicorn
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, Response
 from playwright.sync_api import Page, expect
 
-from app import terminology
+from app import json_bytes, terminology
 from app.config import AppConfig
 from app.journal import SessionJournal
 from app.state import Segment, SessionManager
@@ -155,10 +154,10 @@ def term_server(tmp_path, term_controls, term_reply_gate, term_rendered):
     async def websocket(connection: WebSocket):
         await connection.accept()
         for message in _initial_messages(manager):
-            await connection.send_bytes(orjson.dumps(message))
+            await connection.send_bytes(json_bytes.dumps(message))
         try:
             while True:
-                message = orjson.loads(await connection.receive_text())
+                message = json_bytes.loads(await connection.receive_text())
                 term_controls.append(message)
                 if message.get("type") == "render_ack" and message.get("seq") == 1:
                     term_rendered.set()
@@ -171,7 +170,7 @@ def term_server(tmp_path, term_controls, term_reply_gate, term_rendered):
                     event = {"type": "terminology_updated", **terminology.state(manager.session)}
                 except ValueError as exc:
                     event = {"type": "terminology_error", "message": str(exc), **terminology.state(manager.session)}
-                await connection.send_bytes(orjson.dumps(event))
+                await connection.send_bytes(json_bytes.dumps(event))
         except WebSocketDisconnect:
             return
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import struct
 import time
 
+from app import json_bytes
 from app.latency import (
     _MAX_SEQUENCES,
     LatencyTracker,
@@ -164,7 +165,7 @@ def test_current_record_keeps_loading_legacy_history(tmp_path) -> None:
     root = tmp_path / "reliability"
     write_session_record(root, current)
     (root / "session-legacy.json").write_text(
-        __import__("orjson").dumps(v1).decode()
+        json_bytes.dumps(v1).decode()
     )
     sessions, _soaks, skipped = load_history(root)
     assert skipped == 0
@@ -181,6 +182,6 @@ def test_session_record_still_strips_private_payloads() -> None:
         }
     )
     record = tracker.build_session_record(_session())
-    blob = __import__("orjson").dumps(record)
+    blob = json_bytes.dumps(record)
     assert b"private" not in blob
     assert validate_session_record(record)

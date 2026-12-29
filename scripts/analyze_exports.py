@@ -10,16 +10,6 @@ import warnings
 from collections import Counter
 from pathlib import Path
 
-try:
-    import orjson
-
-    def _loads(raw: bytes) -> dict:
-        return orjson.loads(raw)
-
-except ImportError:
-    def _loads(raw: bytes) -> dict:
-        return json.loads(raw.decode("utf-8"))
-
 
 def _warn_skip(path: Path, detail: str) -> None:
     message = f"Skipping malformed transcript {path}: {detail}"
@@ -51,7 +41,7 @@ def _validate_transcript_shape(path: Path, data: object) -> bool:
 
 def load_transcript(path: Path) -> dict | None:
     try:
-        data = _loads(path.read_bytes())
+        data = json.loads(path.read_text(encoding="utf-8"))
     except Exception as exc:
         warnings.warn(f"Failed to load {path}: {exc}", stacklevel=2)
         print(f"WARNING: Failed to load {path}: {exc}", file=sys.stderr)
@@ -65,6 +55,7 @@ def load_transcript(path: Path) -> dict | None:
 
 _SUMMABLE_KEYS = (
     "total_segments",
+    "source_only",
     "done",
     "failed",
     "timed_out",

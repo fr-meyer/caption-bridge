@@ -7,8 +7,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import MagicMock
 
-import orjson
-
+from app import json_bytes
 from app.exporter import _compute_quality_summary, _write_transcript_json, export_session
 from app.state import Segment, SegmentQuality, Session
 
@@ -248,7 +247,7 @@ def test_recovered_pending_normalization(tmp_path: Path) -> None:
     config = _mock_config(str(tmp_path))
 
     export_dir = export_session(session, config, recovery=True)
-    data = orjson.loads((Path(export_dir) / "transcript.json").read_bytes())
+    data = json_bytes.loads((Path(export_dir) / "transcript.json").read_bytes())
 
     segment = data["segments"][0]
     assert segment["translation_status"] == "failed"
@@ -260,7 +259,7 @@ def test_recovered_pending_not_applied_to_normal_export(tmp_path: Path) -> None:
     config = _mock_config(str(tmp_path))
 
     export_dir = export_session(session, config, recovery=False)
-    data = orjson.loads((Path(export_dir) / "transcript.json").read_bytes())
+    data = json_bytes.loads((Path(export_dir) / "transcript.json").read_bytes())
 
     segment = data["segments"][0]
     assert segment["translation_status"] == "pending"

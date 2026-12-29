@@ -4,9 +4,8 @@ from __future__ import annotations
 import asyncio
 from copy import deepcopy
 
-import orjson
-
 import app.ws as ws_mod
+from app import json_bytes
 from app.reliability import ReliabilityTracker, validate_session_record
 from app.state import Session
 from tests.unit.test_tts import _dispatcher, _segment, _Stream
@@ -103,7 +102,7 @@ def test_catch_up_reliability_is_content_free_and_accepts_old_history() -> None:
     assert record["queues"]["tts"]["catch_up_actions"] == 1
     assert record["queues"]["tts"]["catch_up_skipped"] == 3
     assert record["queues"]["tts"]["skipped"] == 3
-    assert b"private" not in orjson.dumps(record)
+    assert b"private" not in json_bytes.dumps(record)
     for version in (1, 2):
         old = deepcopy(record)
         old["schema_version"] = version

@@ -7,8 +7,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-import orjson
-
+from app import json_bytes
 from app.config import AppConfig
 from app.exporter import export_session
 from app.glossary import Glossary, TerminologyRevision, parse_glossary
@@ -39,7 +38,7 @@ class SessionJournal:
         record["ts"] = datetime.now(timezone.utc).isoformat()
         record["session_id"] = self._session_id
         with self._path.open("ab") as f:
-            f.write(orjson.dumps(record) + b"\n")
+            f.write(json_bytes.dumps(record) + b"\n")
 
     def record_session_started(self, *, source_only: bool = False) -> None:
         self._write({"type": "session_started", **({"source_only": True} if source_only else {})})
@@ -134,7 +133,7 @@ def run_recovery(config: AppConfig) -> RecoveryResult:
     for journal_file in journal_dir.glob("*.jsonl"):
         try:
             records = [
-                orjson.loads(line)
+                json_bytes.loads(line)
                 for line in journal_file.read_bytes().splitlines()
                 if line.strip()
             ]

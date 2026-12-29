@@ -61,7 +61,8 @@ class MistralTranslationProvider:
     async def list_models(self) -> list[dict]:
         """Metadata only. Invoked explicitly, never an inference probe."""
         import httpx
-        import orjson
+
+        from app import json_bytes
 
         if not self._metadata_key:
             raise ValueError("Account metadata credential unavailable")
@@ -74,7 +75,7 @@ class MistralTranslationProvider:
                     content.extend(chunk)
                     if len(content) > 2_000_000:
                         raise ValueError("Account metadata exceeds byte ceiling")
-        payload = orjson.loads(content)
+        payload = json_bytes.loads(content)
         rows = payload.get("data") if isinstance(payload, dict) else None
         if not isinstance(rows, list) or len(rows) > 2000:
             raise ValueError("Invalid account metadata")

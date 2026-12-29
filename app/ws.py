@@ -10,10 +10,9 @@ from dataclasses import asdict, dataclass, field
 from typing import TYPE_CHECKING, Any
 
 import anyio
-import orjson
 from fastapi import WebSocket, WebSocketDisconnect
 
-from app import terminology
+from app import json_bytes, terminology
 from app.config import settings
 from app.glossary import parse_glossary
 from app.journal import SessionJournal, discard_recovery, retry_recovery
@@ -302,7 +301,7 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
         _ws_metrics.connections_rejected += 1
         lifecycle = _lifecycle(connection, "rejected", OWNER_CONFLICT_REASON)
         try:
-            await websocket.send_bytes(orjson.dumps({"type": "connection_lifecycle", **lifecycle}))
+            await websocket.send_bytes(json_bytes.dumps({"type": "connection_lifecycle", **lifecycle}))
         except Exception:
             pass
         try:
@@ -362,7 +361,7 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                         if transition:
                             _ws_metrics.lag_warn_crossings += 1
                 try:
-                    await websocket.send_bytes(orjson.dumps(event))
+                    await websocket.send_bytes(json_bytes.dumps(event))
                 except Exception:
                     connection.closed = True
                     connection.close_reason = "writer_failed"
@@ -445,7 +444,7 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                     connection.close_reason = "ownership_lost" if not connection.closed else connection.close_reason
                     break
                 try:
-                    msg = orjson.loads(raw)
+                    msg = json_bytes.loads(raw)
                 except Exception:
                     logger.warning("Invalid JSON from client: chars=%d", len(raw))
                     continue

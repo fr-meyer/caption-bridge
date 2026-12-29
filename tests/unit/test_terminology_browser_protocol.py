@@ -10,11 +10,10 @@ import subprocess
 import threading
 from pathlib import Path
 
-import orjson
 import pytest
 from websockets.sync.client import connect
 
-from app import terminology
+from app import json_bytes, terminology
 from app.config import AppConfig
 from app.state import Segment, SessionManager
 
@@ -77,8 +76,8 @@ def test_actual_loopback_room_sends_snapshot_then_numeric_caption(browser_module
     url, manager = next(fixture)
     try:
         with connect(url.replace("http://", "ws://") + "/ws", open_timeout=3, close_timeout=3) as ws:
-            snapshot = orjson.loads(ws.recv(timeout=3))
-            caption = orjson.loads(ws.recv(timeout=3))
+            snapshot = json_bytes.loads(ws.recv(timeout=3))
+            caption = json_bytes.loads(ws.recv(timeout=3))
             assert snapshot["type"] == "session_snapshot" and snapshot["segments"] == []
             assert caption["type"] == "caption" and type(caption["seq"]) is int and caption["seq"] == 1
             assert caption["translated_text"] == "Original translation."

@@ -11,5 +11,4 @@ dependencies:
   - pydantic
   - pydantic-settings
   - python-dotenv
-  - orjson
   - pytest

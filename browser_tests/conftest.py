@@ -10,12 +10,12 @@ from pathlib import Path
 from typing import Any
 
 import httpx
-import orjson
 import pytest
 import uvicorn
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, Response
 
+from app import json_bytes
 from app.config import AppConfig
 from app.profiles import available_profiles, resolve_profile
 from app.translation_models import EXECUTION_POLICIES
@@ -301,19 +301,19 @@ def _create_app(harness: BrowserHarness) -> FastAPI:
     async def websocket(websocket: WebSocket) -> None:
         await websocket.accept()
         snapshot, initial_events = harness.on_connect()
-        await websocket.send_bytes(orjson.dumps(snapshot))
+        await websocket.send_bytes(json_bytes.dumps(snapshot))
         for event in initial_events:
-            await websocket.send_bytes(orjson.dumps(event))
+            await websocket.send_bytes(json_bytes.dumps(event))
         try:
             while True:
-                message = orjson.loads(await websocket.receive_text())
+                message = json_bytes.loads(await websocket.receive_text())
                 harness.record(message)
                 message_type = message.get("type")
                 if message_type == "start":
                     if harness.scenario == "audio_devices":
                         harness.scenario = "audio_devices_active"
                     await websocket.send_bytes(
-                        orjson.dumps(
+                        json_bytes.dumps(
                             {
                                 "type": "status",
                                 "status": "listening",
@@ -322,7 +322,7 @@ def _create_app(harness: BrowserHarness) -> FastAPI:
                         )
                     )
                 elif message_type == "set_translation_model":
-                    await websocket.send_bytes(orjson.dumps({
+                    await websocket.send_bytes(json_bytes.dumps({
                         "type": "translation_model_changed",
                         "model": message["model"],
                         "reasoning_effort": message["reasoning_effort"],
@@ -331,32 +331,32 @@ def _create_app(harness: BrowserHarness) -> FastAPI:
                     }))
                 elif message_type == "synthetic_tts_binary":
                     # A large PCM frame followed immediately by tiny EOS must stay ordered.
-                    await websocket.send_bytes(orjson.dumps({
+                    await websocket.send_bytes(json_bytes.dumps({
                         "type": "tts_speaking", "seq": 1, "clip_id": 90, "tts_epoch": 0,
                     }))
-                    await websocket.send_bytes(orjson.dumps({
+                    await websocket.send_bytes(json_bytes.dumps({
                         "type": "tts_audio", "seq": 1, "clip_id": 90, "tts_epoch": 0,
                         "chunk_index": 0, "is_last": False, "data": "AAAA" * 131072,
                     }))
-                    await websocket.send_bytes(orjson.dumps({
+                    await websocket.send_bytes(json_bytes.dumps({
                         "type": "tts_audio", "seq": 1, "clip_id": 90, "tts_epoch": 0,
                         "chunk_index": 1, "is_last": True, "data": "",
                     }))
                 elif message_type == "tts_catch_up":
-                    await websocket.send_bytes(orjson.dumps({
+                    await websocket.send_bytes(json_bytes.dumps({
                         "type": "tts_caught_up",
                         "tts_epoch": message["tts_epoch"] + 1,
                         "pending_count": 0, "playing_seq": None, "skipped_count": 3,
                     }))
                 elif message_type == "stop":
                     await websocket.send_bytes(
-                        orjson.dumps(
+                        json_bytes.dumps(
                             {"type": "status", "status": "session_ended"}
                         )
                     )
                 elif message_type == "export":
                     await websocket.send_bytes(
-                        orjson.dumps(
+                        json_bytes.dumps(
                             {
                                 "type": "export_result",
                                 "success": True,
@@ -366,7 +366,7 @@ def _create_app(harness: BrowserHarness) -> FastAPI:
                         )
                     )
                 elif message_type == "new_session":
-                    await websocket.send_bytes(orjson.dumps(harness.reset_session_snapshot()))
+                    await websocket.send_bytes(json_bytes.dumps(harness.reset_session_snapshot()))
         except WebSocketDisconnect:
             return
 

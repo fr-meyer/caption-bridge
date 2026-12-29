@@ -6,8 +6,7 @@ from collections import Counter
 from datetime import datetime
 from pathlib import Path
 
-import orjson
-
+from app import json_bytes
 from app.config import AppConfig
 from app.state import Segment, Session
 
@@ -202,5 +201,5 @@ def _write_transcript_json(
         "quality_summary": _compute_quality_summary(session),
     }
     (export_dir / "transcript.json").write_bytes(
-        orjson.dumps(data, option=orjson.OPT_INDENT_2)
+        json_bytes.dumps(data, indent=2)
     )
